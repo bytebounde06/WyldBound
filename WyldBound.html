@@ -450,17 +450,17 @@ function healMon(m){calcStats(m);m.hp=m.stats[0];m.status=null;m.slp=0;m.moves.f
 
 // ===================== ITEMS =====================
 const ITEMS={
-  tonic:{name:'Tonic',price:300,kind:'heal',amt:20,desc:'Restores 20 HP.'},
-  supertonic:{name:'Super Tonic',price:700,kind:'heal',amt:60,desc:'Restores 60 HP.'},
-  cureall:{name:'Cure-All',price:500,kind:'cure',desc:'Cures any status problem.'},
-  revive:{name:'Revival Herb',price:1500,kind:'revive',desc:'Revives a fainted Wyldkin to half HP.'},
-  hypertonic:{name:'Hyper Tonic',price:1200,kind:'heal',amt:200,desc:'Restores 200 HP.'},
-  fulltonic:{name:'Full Tonic',price:2500,kind:'heal',amt:9999,desc:'Fully restores HP.'},
-  repel:{name:'Repel',price:350,kind:'repel',steps:100,desc:'Keeps weaker wild Wyldkin away for 100 steps.'},
-  maxrepel:{name:'Max Repel',price:700,kind:'repel',steps:250,desc:'Keeps weaker wild Wyldkin away for 250 steps.'},
-  orb:{name:'Capture Orb',price:200,kind:'ball',mult:1,desc:'A device for catching wild Wyldkin.'},
-  greatorb:{name:'Great Orb',price:600,kind:'ball',mult:1.5,desc:'A better orb with a higher catch rate.'},
-  ultraorb:{name:'Ultra Orb',price:1200,kind:'ball',mult:2,desc:'A high-performance orb with an excellent catch rate.'},
+  tonic:{name:'Tonic',price:200,kind:'heal',amt:20,desc:'Restores 20 HP.'},
+  supertonic:{name:'Super Tonic',price:500,kind:'heal',amt:60,desc:'Restores 60 HP.'},
+  cureall:{name:'Cure-All',price:350,kind:'cure',desc:'Cures any status problem.'},
+  revive:{name:'Revival Herb',price:1000,kind:'revive',desc:'Revives a fainted Wyldkin to half HP.'},
+  hypertonic:{name:'Hyper Tonic',price:900,kind:'heal',amt:200,desc:'Restores 200 HP.'},
+  fulltonic:{name:'Full Tonic',price:1800,kind:'heal',amt:9999,desc:'Fully restores HP.'},
+  repel:{name:'Repel',price:250,kind:'repel',steps:100,desc:'Keeps weaker wild Wyldkin away for 100 steps.'},
+  maxrepel:{name:'Max Repel',price:500,kind:'repel',steps:250,desc:'Keeps weaker wild Wyldkin away for 250 steps.'},
+  orb:{name:'Capture Orb',price:150,kind:'ball',mult:1,desc:'A device for catching wild Wyldkin.'},
+  greatorb:{name:'Great Orb',price:450,kind:'ball',mult:1.5,desc:'A better orb with a higher catch rate.'},
+  ultraorb:{name:'Ultra Orb',price:900,kind:'ball',mult:2,desc:'A high-performance orb with an excellent catch rate.'},
 };
 const ITEM_ORDER=['orb','greatorb','ultraorb','tonic','supertonic','hypertonic','fulltonic','cureall','revive','repel','maxrepel'];
 const STATUS_TAG={brn:'BRN',psn:'PSN',par:'PAR',slp:'SLP',frz:'FRZ'};
@@ -5263,7 +5263,7 @@ async function checkFaints(){
   let f=false;
   if(B.f.mon.hp<=0&&!B.f.fainted){B.f.fainted=true;await dropAnim(B.f);await bsay(`${bn(B.f)} fainted!`);await awardExp(B.f.mon);f=true;
     if(!B.trainer)return'win';const nx=B.foes.findIndex(m=>m.hp>0);if(nx<0)return'win';
-    B.f=mkBattler(B.foes[nx],'f');B.f.hidden=true;addSeen(B.f.mon.sid);await bsay(`${B.trainer.cls} ${B.trainer.name} sent out ${monName(B.f.mon)}!`);await appearAnim(B.f);B.parts=new Set([B.pi]);}
+    B.f=mkBattler(B.foes[nx],'f');B.f.hidden=true;addSeen(B.f.mon.sid);await bsay(`${B.trainer.cls} ${B.trainer.name} sent out ${monName(B.f.mon)}!`);await appearAnim(B.f);B.parts.add(B.pi); // everyone who has fought this battle keeps sharing EXP}
   if(B.p.mon.hp<=0&&!B.p.fainted){B.p.fainted=true;await dropAnim(B.p);await bsay(`${monName(B.p.mon)} fainted!`);f=true;
     if(!G.party.some(m=>m.hp>0)){await say(`${G.name} is out of usable Wyldkin!`);if(!B.story)await say(`${G.name} blacked out!`);return'lose';}
     let i=-1;while(i<0||G.party[i].hp<=0){i=await teamScreen('force',{msg:'Send out which Wyldkin?'});if(G.party[i].hp<=0)await say('It has no energy left to battle!');}
