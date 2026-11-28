@@ -5263,7 +5263,7 @@ async function checkFaints(){
   let f=false;
   if(B.f.mon.hp<=0&&!B.f.fainted){B.f.fainted=true;await dropAnim(B.f);await bsay(`${bn(B.f)} fainted!`);await awardExp(B.f.mon);f=true;
     if(!B.trainer)return'win';const nx=B.foes.findIndex(m=>m.hp>0);if(nx<0)return'win';
-    B.f=mkBattler(B.foes[nx],'f');B.f.hidden=true;addSeen(B.f.mon.sid);await bsay(`${B.trainer.cls} ${B.trainer.name} sent out ${monName(B.f.mon)}!`);await appearAnim(B.f);B.parts.add(B.pi); // everyone who has fought this battle keeps sharing EXP}
+    B.f=mkBattler(B.foes[nx],'f');B.f.hidden=true;addSeen(B.f.mon.sid);await bsay(`${B.trainer.cls} ${B.trainer.name} sent out ${monName(B.f.mon)}!`);await appearAnim(B.f);B.parts.add(B.pi);/* everyone who has fought this battle keeps sharing EXP */}
   if(B.p.mon.hp<=0&&!B.p.fainted){B.p.fainted=true;await dropAnim(B.p);await bsay(`${monName(B.p.mon)} fainted!`);f=true;
     if(!G.party.some(m=>m.hp>0)){await say(`${G.name} is out of usable Wyldkin!`);if(!B.story)await say(`${G.name} blacked out!`);return'lose';}
     let i=-1;while(i<0||G.party[i].hp<=0){i=await teamScreen('force',{msg:'Send out which Wyldkin?'});if(G.party[i].hp<=0)await say('It has no energy left to battle!');}
