@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checkers</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off the Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  #grid { display: grid; grid-template-columns: repeat(8, 1fr); width: min(100%, 360px); margin: 0 auto;
+    border: 3px solid var(--cell2); border-radius: 8px; overflow: hidden; }
+  .sq { aspect-ratio: 1; background: var(--card); position: relative; display: grid; place-items: center; }
+  .sq.dark { background: var(--cell2); cursor: pointer; }
+  .sq.path { box-shadow: inset 0 0 0 3px var(--warn); }
+  .sq.sel { box-shadow: inset 0 0 0 3px var(--accent); }
+  .sq.to::after { content: ""; width: 34%; height: 34%; border-radius: 50%; background: var(--accent); opacity: .75; }
+  .pc { width: 78%; height: 78%; border-radius: 50%; display: grid; place-items: center; color: #fff;
+    font: 700 20px/1 system-ui, sans-serif; box-shadow: inset 0 -3px 0 rgba(0,0,0,.25); }
+  .pc.p0 { background: var(--p1); } .pc.p1 { background: var(--p2); }
+  .pc.can { outline: 2px dashed var(--ink); outline-offset: 2px; }
+  .counts { display: flex; justify-content: space-around; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="./">← Games</a><span>Checkers</span></div>
+  <h1>Checkers</h1>
+  <div id="lobby"></div>
+  <section id="game" class="panel" hidden>
+    <p class="status" id="status"></p>
+    <div id="grid" class="board"></div>
+    <div class="counts"><span class="p1" id="c0"></span><span class="p2" id="c1"></span></div>
+    <p class="note">Captures are compulsory. Keep jumping with the same piece when you can.</p>
+    <div class="row"><button class="btn" id="again" type="button">New game</button><button class="btn alt" id="menu" type="button">Menu</button></div>
+  </section>
+</main>
+<script src="common.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+// squares: 0 empty, 1 red man, 2 red king, 3 blue man, 4 blue king. Red (player 0) starts at the bottom and moves up.
+const COLOR = ['Red', 'Blue'];
+const own = v => v === 0 ? -1 : v <= 2 ? 0 : 1;
+const isKing = v => v === 2 || v === 4;
+let S, ses, sel = null, aiTimer = null, sending = false, again = false;
+
+function newState(prev) {
+  const b = Array(64).fill(0);
+  for (let i = 0; i < 64; i++) {
+    const r = i >> 3, c = i & 7;
+    if ((r + c) % 2) { if (r < 3) b[i] = 3; else if (r > 4) b[i] = 1; }
+  }
+  return { round: prev ? prev.round + 1 : 0, seq: prev ? prev.seq + 1 : 0, b, turn: 0, chain: null, winner: null,
+    path: [], quiet: 0 };
+}
+
+// ---- rules on a plain board array
+function dirs(v) { return isKing(v) ? [[-1, -1], [-1, 1], [1, -1], [1, 1]] : own(v) === 0 ? [[-1, -1], [-1, 1]] : [[1, -1], [1, 1]]; }
+const inB = (r, c) => r >= 0 && r < 8 && c >= 0 && c < 8;
+function jumpsFrom(b, i) {
+  const v = b[i], r = i >> 3, c = i & 7, out = [];
+  for (const [dr, dc] of dirs(v)) {
+    if (!inB(r + 2 * dr, c + 2 * dc)) continue;
+    const mid = (r + dr) * 8 + c + dc, to = (r + 2 * dr) * 8 + c + 2 * dc;
+    if (own(b[mid]) === 1 - own(v) && b[to] === 0) out.push({ from: i, to, cap: mid });
+  }
+  return out;
+}
+function stepsFrom(b, i) {
+  const r = i >> 3, c = i & 7, out = [];
+  for (const [dr, dc] of dirs(b[i])) if (inB(r + dr, c + dc) && b[(r + dr) * 8 + c + dc] === 0) out.push({ from: i, to: (r + dr) * 8 + c + dc, cap: -1 });
+  return out;
+}
+function boardSteps(b, p) {       // single steps allowed for p (captures first)
+  let jumps = [], steps = [];
+  for (let i = 0; i < 64; i++) if (own(b[i]) === p) { jumps.push(...jumpsFrom(b, i)); if (!jumps.length) steps.push(...stepsFrom(b, i)); }
+  return jumps.length ? jumps : steps;
+}
+function doStep(b, m) {           // returns new board and whether the piece was crowned
+  const nb = b.slice(); let v = nb[m.from]; nb[m.from] = 0;
+  if (m.cap >= 0) nb[m.cap] = 0;
+  const r = m.to >> 3, crowned = (v === 1 && r === 0) || (v === 3 && r === 7);
+  if (crowned) v++;
+  nb[m.to] = v;
+  return { b: nb, crowned };
+}
+function legal() { return S.chain !== null ? jumpsFrom(S.b, S.chain) : boardSteps(S.b, S.turn); }
+
+function applyStep(m) {
+  const { b, crowned } = doStep(S.b, m);
+  S.path = S.chain === null ? [m.from, m.to] : [...S.path, m.to];
+  S.b = b;
+  S.quiet = m.cap >= 0 ? 0 : S.quiet + 1;
+  if (m.cap >= 0 && !crowned && jumpsFrom(b, m.to).length) { S.chain = m.to; }
+  else {
+    S.chain = null; S.turn = 1 - S.turn;
+    if (!boardSteps(b, S.turn).length) S.winner = 1 - S.turn;
+    else if (S.quiet >= 80) S.winner = 'draw';
+  }
+  S.seq++;
+}
+
+// ---- computer
+function sequences(b, p) {        // whole turns: [{steps, b}]
+  const res = [], first = boardSteps(b, p);
+  if (!first.length || first[0].cap < 0) return first.map(m => ({ steps: [m], b: doStep(b, m).b }));
+  const dfs = (bb, steps, i, stop) => {
+    const js = stop ? [] : jumpsFrom(bb, i);
+    if (!js.length) { res.push({ steps, b: bb }); return; }
+    for (const j of js) { const d = doStep(bb, j); dfs(d.b, [...steps, j], j.to, d.crowned); }
+  };
+  for (const m of first) { const d = doStep(b, m); dfs(d.b, [m], m.to, d.crowned); }
+  return res;
+}
+function evaluate(b, me) {
+  let s = 0;
+  for (let i = 0; i < 64; i++) {
+    const v = b[i]; if (!v) continue;
+    const r = i >> 3, c = i & 7;
+    let x = isKing(v) ? 165 : 100 + (own(v) === 0 ? 7 - r : r) * 3;
+    if (c > 1 && c < 6 && r > 1 && r < 6) x += 4;
+    s += own(v) === me ? x : -x;
+  }
+  return s;
+}
+function search(b, d, a, be, p, me) {
+  const ms = sequences(b, p);
+  if (!ms.length) return p === me ? -100000 - d : 100000 + d;
+  if (d === 0) return evaluate(b, me);
+  for (const m of ms) {
+    const v = search(m.b, d - 1, a, be, 1 - p, me);
+    if (p === me) { if (v > a) a = v; } else if (v < be) be = v;
+    if (a >= be) break;
+  }
+  return p === me ? a : be;
+}
+function aiTurn() {
+  const me = S.turn, ms = sequences(S.b, me);
+  let pick;
+  if (ses.level === 'easy') {
+    const caps = ms.filter(m => m.steps[0].cap >= 0);
+    const pool = caps.length ? caps : ms; pick = pool[Box.rand(pool.length)];
+  } else {
+    let best = -Infinity, picks = [];
+    for (const m of Box.shuffle(ms)) {
+      const v = search(m.b, 3, -Infinity, Infinity, 1 - me, me);
+      if (v > best) { best = v; picks = [m]; } else if (v === best) picks.push(m);
+    }
+    pick = picks[0];
+  }
+  for (const m of pick.steps) applyStep(m);
+}
+function maybeAI() {
+  if (ses.mode !== 'ai' || S.turn !== 1 || S.winner !== null || aiTimer) return;
+  aiTimer = setTimeout(() => { aiTimer = null; if (S.turn === 1 && S.winner === null) { aiTurn(); render(); } }, 500);
+}
+
+// ---- drawing (purely from state, plus the local selection)
+const flipped = () => ses.mode === 'online' && ses.me === 1;
+function myTurn() {
+  if (S.winner !== null) return false;
+  if (ses.mode === 'online') return S.turn === ses.me;
+  if (ses.mode === 'ai') return S.turn === 0;
+  return true;
+}
+function name(p) {
+  if (ses.mode === 'ai') return p === 0 ? 'You (Red)' : 'Computer (Blue)';
+  if (ses.mode === 'online') return p === ses.me ? 'You (' + COLOR[p] + ')' : 'Them (' + COLOR[p] + ')';
+  return COLOR[p];
+}
+function render() {
+  const grid = $('#grid');
+  if (!grid.children.length) for (let d = 0; d < 64; d++) {
+    const el = document.createElement('div'); el.className = 'sq'; grid.append(el);
+  }
+  const moves = myTurn() ? legal() : [];
+  if (S.chain !== null && myTurn()) sel = S.chain;
+  if (sel !== null && !moves.some(m => m.from === sel)) sel = null;
+  const targets = moves.filter(m => m.from === sel).map(m => m.to), movable = new Set(moves.map(m => m.from));
+  [...grid.children].forEach((el, d) => {
+    const i = flipped() ? 63 - d : d, v = S.b[i], dark = ((i >> 3) + (i & 7)) % 2 === 1;
+    el.dataset.i = i;
+    el.className = 'sq' + (dark ? ' dark' : '') + (i === sel ? ' sel' : '') + (targets.includes(i) ? ' to' : '') +
+      (S.path.includes(i) && i !== sel ? ' path' : '');
+    const want = v ? `<div class="pc p${own(v)}${movable.has(i) && sel === null && moves[0].cap >= 0 ? ' can' : ''}">${isKing(v) ? '♛' : ''}</div>` : '';
+    if (el.innerHTML !== want) el.innerHTML = want;
+  });
+  let st;
+  if (S.winner === 'draw') st = 'Draw — 40 moves each without a capture.';
+  else if (S.winner !== null) st = ses.mode === 'local' ? COLOR[S.winner] + ' wins!' : (name(S.winner).startsWith('You') ? 'You win!' : name(S.winner).split(' ')[0] + ' wins!');
+  else if (ses.mode === 'online') st = S.turn === ses.me ? (S.chain !== null ? 'Keep jumping!' : 'Your turn') : 'Waiting for the other phone…';
+  else if (ses.mode === 'ai') st = S.turn === 0 ? (S.chain !== null ? 'Keep jumping!' : 'Your turn (Red)') : 'Computer is thinking…';
+  else st = COLOR[S.turn] + (S.chain !== null ? ': keep jumping!' : "'s turn");
+  $('#status').textContent = st;
+  const who = S.winner === null ? S.turn : S.winner;
+  $('#status').className = 'status ' + (who === 0 ? 'p1' : who === 1 ? 'p2' : '');
+  const n = p => S.b.filter(v => own(v) === p).length, k = p => S.b.filter(v => own(v) === p && isKing(v)).length;
+  for (const p of [0, 1]) $('#c' + p).textContent = `${name(p)}: ${n(p)}` + (k(p) ? ` (${k(p)} ♛)` : '');
+  maybeAI();
+}
+
+// ---- two-phone sync: every change bumps seq; older states from the box are ignored
+async function push() {
+  if (ses.mode !== 'online') return;
+  if (sending) { again = true; return; }
+  sending = true;
+  try { do { again = false; await ses.send(S); } while (again); }
+  catch (e) { if (e.status === 404) gone(); else { $('#status').textContent = 'Trying to reach the box…'; setTimeout(push, 2000); } }
+  finally { sending = false; }
+}
+function remote(st) {
+  if (!st) return;
+  if (st.seq < S.seq) { push(); return; }
+  if (st.seq !== S.seq) sel = null;
+  S = st; render();
+}
+function gone() { $('#status').textContent = 'The game on the box has ended. Tap Menu.'; }
+
+$('#grid').addEventListener('click', e => {
+  const el = e.target.closest('.sq'); if (!el || !myTurn()) return;
+  const i = +el.dataset.i, moves = legal();
+  const m = moves.find(m => m.from === sel && m.to === i);
+  if (m) { applyStep(m); sel = S.chain; render(); push(); return; }
+  if (S.chain === null) sel = moves.some(m => m.from === i) ? i : null;
+  render();
+});
+$('#again').onclick = () => { clearTimeout(aiTimer); aiTimer = null; sel = null; S = newState(S); render(); push(); };
+$('#menu').onclick = () => { ses.end(); location.reload(); };
+
+Box.lobby($('#lobby'), {
+  game: 'checkers', firstState: () => newState(),
+  onStart(session, remoteState) {
+    ses = session; S = remoteState || newState();
+    $('#game').hidden = false;
+    if (ses.mode === 'online') { ses.onGone = gone; ses.onRemote(remote); }
+    render();
+  },
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Four</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off the Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  #grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; padding: 6px; border-radius: 14px;
+    background: var(--cell2); width: min(100%, 370px); margin: 0 auto; overflow: hidden; cursor: pointer; }
+  .cell { aspect-ratio: 1; border-radius: 50%; background: var(--card); position: relative; }
+  .disc { position: absolute; inset: 0; border-radius: 50%; }
+  .disc.p0 { background: var(--p1); } .disc.p1 { background: var(--p2); }
+  .disc.win::after { content: ""; position: absolute; inset: 30%; border-radius: 50%; background: var(--card); }
+  .disc.drop { animation: drop calc(160ms + var(--r) * 45ms) cubic-bezier(.5, 0, 1, 1); }
+  @keyframes drop { from { transform: translateY(calc(var(--r) * -112%)); } }
+  .score { display: flex; justify-content: space-around; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="./">← Games</a><span>Connect Four</span></div>
+  <h1>Connect Four</h1>
+  <div id="lobby"></div>
+  <section id="game" class="panel" hidden>
+    <p class="status" id="status"></p>
+    <div id="grid" class="board" role="grid" aria-label="Board: tap a column to drop a disc"></div>
+    <div class="score"><span class="p1" id="s0"></span><span id="sd"></span><span class="p2" id="s1"></span></div>
+    <div class="row"><button class="btn" id="again" type="button">New game</button><button class="btn alt" id="menu" type="button">Menu</button></div>
+  </section>
+</main>
+<script src="common.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const W = 7, H = 6, ORDER = [3, 2, 4, 1, 5, 0, 6], COLOR = ['Red', 'Blue'];
+let S, ses, aiTimer = null, sending = false, again = false, animated = '';
+
+function newState(prev) {
+  const round = prev ? prev.round + 1 : 0;
+  return { round, seq: prev ? prev.seq + 1 : 0, b: Array(W * H).fill(null), turn: round % 2, winner: null, line: null,
+    last: null, score: prev ? prev.score : [0, 0, 0] };
+}
+const dropIdx = (b, c) => { for (let r = H - 1; r >= 0; r--) if (b[r * W + c] === null) return r * W + c; return -1; };
+function lineAt(b, i) {          // the winning four through cell i, or null
+  const p = b[i], r0 = Math.floor(i / W), c0 = i % W;
+  for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+    const cells = [i];
+    for (const s of [1, -1]) {
+      let r = r0 + dr * s, c = c0 + dc * s;
+      while (r >= 0 && r < H && c >= 0 && c < W && b[r * W + c] === p) { cells.push(r * W + c); r += dr * s; c += dc * s; }
+    }
+    if (cells.length >= 4) return cells;
+  }
+  return null;
+}
+function name(p) {
+  if (ses.mode === 'ai') return p === 0 ? 'You' : 'Computer';
+  if (ses.mode === 'online') return p === ses.me ? 'You' : 'Them';
+  return COLOR[p];
+}
+
+function play(c) {
+  const i = dropIdx(S.b, c);
+  if (S.winner !== null || i < 0) return;
+  S.b[i] = S.turn; S.last = i;
+  const line = lineAt(S.b, i);
+  if (line) { S.winner = S.turn; S.line = line; S.score[S.turn]++; }
+  else if (S.b.every(v => v !== null)) { S.winner = 'draw'; S.score[2]++; }
+  else S.turn = 1 - S.turn;
+  S.seq++;
+  render(); push();
+}
+
+// ---- computer
+function heur(b, p) {             // score for p
+  let s = 0;
+  for (let r = 0; r < H; r++) { if (b[r * W + 3] === p) s += 3; else if (b[r * W + 3] === 1 - p) s -= 3; }
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++)
+    for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+      const er = r + dr * 3, ec = c + dc * 3;
+      if (er >= H || ec < 0 || ec >= W) continue;
+      let mine = 0, theirs = 0;
+      for (let k = 0; k < 4; k++) { const v = b[(r + dr * k) * W + c + dc * k]; if (v === p) mine++; else if (v !== null) theirs++; }
+      if (theirs === 0) s += mine === 3 ? 5 : mine === 2 ? 2 : 0;
+      else if (mine === 0) s -= theirs === 3 ? 4 : theirs === 2 ? 1 : 0;
+    }
+  return s;
+}
+function nm(b, d, a, be, p) {      // negamax, score for the side that just moved is negated
+  let best = -Infinity, any = false;
+  for (const c of ORDER) {
+    const i = dropIdx(b, c); if (i < 0) continue;
+    any = true; b[i] = p;
+    const v = lineAt(b, i) ? 100000 + d : d === 0 ? heur(b, p) : -nm(b, d - 1, -be, -a, 1 - p);
+    b[i] = null;
+    if (v > best) best = v; if (best > a) a = best; if (a >= be) break;
+  }
+  return any ? best : 0;
+}
+function aiMove() {
+  const me = S.turn, b = S.b.slice();
+  const free = ORDER.filter(c => dropIdx(b, c) >= 0);
+  for (const p of [me, 1 - me]) for (const c of free) {          // win, else block
+    const i = dropIdx(b, c); b[i] = p; const w = lineAt(b, i); b[i] = null; if (w) return c;
+  }
+  if (ses.level === 'easy') return free[Box.rand(free.length)];
+  let best = -Infinity, picks = [];
+  for (const c of free) {
+    const i = dropIdx(b, c); b[i] = me;
+    const v = -nm(b, 4, -Infinity, Infinity, 1 - me); b[i] = null;
+    if (v > best) { best = v; picks = [c]; } else if (v === best) picks.push(c);
+  }
+  return picks[Box.rand(picks.length)];
+}
+function maybeAI() {
+  if (ses.mode !== 'ai' || S.turn !== 1 || S.winner !== null || aiTimer) return;
+  aiTimer = setTimeout(() => { aiTimer = null; if (S.turn === 1 && S.winner === null) play(aiMove()); }, 500);
+}
+
+// ---- drawing (purely from state)
+function render() {
+  const grid = $('#grid');
+  if (!grid.children.length) for (let i = 0; i < W * H; i++) {
+    const d = document.createElement('div'); d.className = 'cell'; d.dataset.c = i % W;
+    d.innerHTML = '<div class="disc"></div>'; grid.append(d);
+  }
+  const key = S.round + ':' + S.seq;
+  [...grid.children].forEach((el, i) => {
+    const v = S.b[i], disc = el.firstChild;
+    let cls = 'disc' + (v === null ? '' : ' p' + v) + (S.line && S.line.includes(i) ? ' win' : '');
+    if (i === S.last && animated !== key) { cls += ' drop'; disc.style.setProperty('--r', Math.floor(i / W) + 1); }
+    if (disc.className !== cls) disc.className = cls;
+  });
+  animated = key;
+  let st;
+  if (S.winner === 'draw') st = "It's a draw!";
+  else if (S.winner !== null) st = name(S.winner) === 'You' ? 'You win!' : name(S.winner) + ' wins!';
+  else if (ses.mode === 'online') st = S.turn === ses.me ? 'Your turn (' + COLOR[ses.me] + ')' : 'Waiting for the other phone…';
+  else if (ses.mode === 'ai') st = S.turn === 0 ? 'Your turn (Red)' : 'Computer is thinking…';
+  else st = COLOR[S.turn] + "'s turn";
+  $('#status').textContent = st;
+  $('#status').className = 'status ' + (S.winner === 0 ? 'p1' : S.winner === 1 ? 'p2' : '');
+  $('#s0').textContent = name(0) + ': ' + S.score[0];
+  $('#s1').textContent = name(1) + ': ' + S.score[1];
+  $('#sd').textContent = 'Draws: ' + S.score[2];
+  maybeAI();
+}
+function myTurn() {
+  if (S.winner !== null) return false;
+  if (ses.mode === 'online') return S.turn === ses.me;
+  if (ses.mode === 'ai') return S.turn === 0;
+  return true;
+}
+
+// ---- two-phone sync: every change bumps seq; older states from the box are ignored
+async function push() {
+  if (ses.mode !== 'online') return;
+  if (sending) { again = true; return; }
+  sending = true;
+  try { do { again = false; await ses.send(S); } while (again); }
+  catch (e) { if (e.status === 404) gone(); else { $('#status').textContent = 'Trying to reach the box…'; setTimeout(push, 2000); } }
+  finally { sending = false; }
+}
+function remote(st) {
+  if (!st) return;
+  if (st.seq < S.seq) { push(); return; }
+  S = st; render();
+}
+function gone() { $('#status').textContent = 'The game on the box has ended. Tap Menu.'; }
+
+$('#grid').addEventListener('click', e => {
+  const cell = e.target.closest('.cell'); if (cell && myTurn()) play(+cell.dataset.c);
+});
+$('#again').onclick = () => { clearTimeout(aiTimer); aiTimer = null; S = newState(S); render(); push(); };
+$('#menu').onclick = () => { ses.end(); location.reload(); };
+
+Box.lobby($('#lobby'), {
+  game: 'connect4', firstState: () => newState(),
+  onStart(session, remoteState) {
+    ses = session; S = remoteState || newState();
+    $('#game').hidden = false;
+    if (ses.mode === 'online') { ses.onGone = gone; ses.onRemote(remote); }
+    render();
+  },
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Five Letters</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off the Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  .grid { display: grid; grid-template-rows: repeat(6, 1fr); gap: 6px; width: min(100%, 320px); margin: 0 auto; }
+  .grid .r { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .tile { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border: 2px solid var(--line);
+    border-radius: 8px; font: 700 clamp(22px, 7vw, 30px)/1 system-ui, sans-serif; text-transform: uppercase; background: var(--card); }
+  .tile.f { border-color: var(--muted); }
+  .tile.g, .key.g { background: var(--ok); border-color: var(--ok); color: #fff; }
+  .tile.y, .key.y { background: var(--warn); border-color: var(--warn); color: #fff; }
+  .tile.x, .key.x { background: var(--muted); border-color: var(--muted); color: var(--bg); }
+  .shake { animation: shake .4s; }
+  @keyframes shake { 20%,60% { transform: translateX(-6px); } 40%,80% { transform: translateX(6px); } }
+  .kb { display: grid; gap: 6px; }
+  .kb .kr { display: flex; gap: 5px; justify-content: center; }
+  .key { flex: 1 1 0; min-width: 0; max-width: 44px; height: 52px; border: 0; border-radius: 7px; background: var(--cell2);
+    color: var(--ink); font: 700 16px system-ui, sans-serif; text-transform: uppercase; cursor: pointer; padding: 0; touch-action: manipulation; }
+  .key.wide { flex: 1.6 1 0; max-width: 68px; font-size: 13px; }
+  .dist { display: grid; grid-template-columns: 16px 1fr; gap: 4px 8px; align-items: center; font-size: 14px; }
+  .bar { background: var(--muted); color: var(--bg); padding: 1px 6px; border-radius: 4px; text-align: right; min-width: 22px; font-weight: 600; }
+  .bar.now { background: var(--ok); color: #fff; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); text-align: center; gap: 4px; }
+  .stats b { display: block; font-size: 22px; }
+  .stats span { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="./">← Games</a><span id="streakTop">Streak 0</span></div>
+  <h1>Five Letters</h1>
+  <p class="note">Guess the 5-letter word in 6 tries. Green: right spot. Yellow: in the word, wrong spot. Gray: not in the word.</p>
+  <div class="grid board" id="grid"></div>
+  <p class="status" id="msg" aria-live="polite"></p>
+  <div class="kb board" id="kb"></div>
+  <div class="row"><button class="btn" id="newBtn" type="button">New word</button>
+    <button class="btn alt" id="statsBtn" type="button">Stats</button></div>
+  <div class="panel" id="statsPanel" hidden>
+    <h2>Your stats</h2>
+    <div class="stats" id="statsNums"></div>
+    <div class="dist" id="dist"></div>
+  </div>
+</main>
+<script src="words.js"></script>
+<script src="common.js"></script>
+<script>
+(function () {
+  const ANS = WORDS.answers, OK = new Set(WORDS.valid.concat(WORDS.answers));
+  const KEY = 'words:stats';
+  let stats = Box.store.get(KEY, { played: 0, wins: 0, streak: 0, best: 0, dist: [0, 0, 0, 0, 0, 0] });
+  let answer, rows, cur, done, keyState;
+  const $ = id => document.getElementById(id);
+  const grid = $('grid'), kb = $('kb'), msg = $('msg');
+
+  // build grid
+  for (let r = 0; r < 6; r++) {
+    const row = document.createElement('div'); row.className = 'r';
+    for (let c = 0; c < 5; c++) { const t = document.createElement('div'); t.className = 'tile'; row.appendChild(t); }
+    grid.appendChild(row);
+  }
+  // build keyboard
+  ['qwertyuiop', 'asdfghjkl', '+zxcvbnm-'].forEach(line => {
+    const kr = document.createElement('div'); kr.className = 'kr';
+    for (const ch of line) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'key';
+      if (ch === '+') { b.textContent = 'Enter'; b.dataset.k = 'enter'; b.classList.add('wide'); }
+      else if (ch === '-') { b.textContent = '⌫'; b.dataset.k = 'back'; b.classList.add('wide'); b.setAttribute('aria-label', 'Delete'); }
+      else { b.textContent = ch; b.dataset.k = ch; }
+      kr.appendChild(b);
+    }
+    kb.appendChild(kr);
+  });
+  kb.addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (b) { press(b.dataset.k); b.blur(); } });
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'Enter') { if (document.activeElement && document.activeElement.tagName === 'BUTTON' && !document.activeElement.dataset.k) return; e.preventDefault(); press('enter'); }
+    else if (e.key === 'Backspace') { e.preventDefault(); press('back'); }
+    else if (/^[a-zA-Z]$/.test(e.key)) press(e.key.toLowerCase());
+  });
+
+  // Score a guess against the answer, handling repeated letters.
+  function score(guess, ans) {
+    const res = Array(5).fill('x'), left = {};
+    for (let i = 0; i < 5; i++) { if (guess[i] === ans[i]) res[i] = 'g'; else left[ans[i]] = (left[ans[i]] || 0) + 1; }
+    for (let i = 0; i < 5; i++) if (res[i] !== 'g' && left[guess[i]] > 0) { res[i] = 'y'; left[guess[i]]--; }
+    return res;
+  }
+  window.FiveLetters = { score, setAnswer: w => { answer = w; } }; // handy for testing
+
+  function newGame() {
+    answer = ANS[Box.rand(ANS.length)];
+    rows = []; cur = ''; done = false; keyState = {};
+    grid.querySelectorAll('.tile').forEach(t => { t.className = 'tile'; t.textContent = ''; });
+    kb.querySelectorAll('.key').forEach(k => k.classList.remove('g', 'y', 'x'));
+    say('');
+    $('newBtn').blur();
+  }
+  function say(t, cls) { msg.textContent = t; msg.className = 'status' + (cls ? ' ' + cls : ''); }
+  function rowEl(i) { return grid.children[i]; }
+  function paintCur() {
+    const tiles = rowEl(rows.length).children;
+    for (let i = 0; i < 5; i++) { tiles[i].textContent = cur[i] || ''; tiles[i].classList.toggle('f', !!cur[i]); }
+  }
+  function shake(text) {
+    say(text, 'bad');
+    const r = rowEl(rows.length); r.classList.remove('shake'); void r.offsetWidth; r.classList.add('shake');
+  }
+  function press(k) {
+    if (done) return;
+    if (k === 'back') { cur = cur.slice(0, -1); paintCur(); say(''); return; }
+    if (k === 'enter') return submit();
+    if (cur.length < 5) { cur += k; paintCur(); }
+  }
+  function submit() {
+    if (cur.length < 5) return shake('Not enough letters');
+    if (!OK.has(cur)) return shake('Not in word list');
+    const res = score(cur, answer), tiles = rowEl(rows.length).children;
+    const rank = { x: 1, y: 2, g: 3 };
+    for (let i = 0; i < 5; i++) {
+      tiles[i].classList.add(res[i]);
+      const ch = cur[i];
+      if (!keyState[ch] || rank[res[i]] > rank[keyState[ch]]) keyState[ch] = res[i];
+    }
+    kb.querySelectorAll('.key[data-k]').forEach(b => { const s = keyState[b.dataset.k]; b.classList.remove('g', 'y', 'x'); if (s) b.classList.add(s); });
+    rows.push(cur);
+    const won = cur === answer;
+    cur = '';
+    if (won || rows.length === 6) finish(won); else say('');
+  }
+  function finish(won) {
+    done = true;
+    stats.played++;
+    if (won) { stats.wins++; stats.streak++; stats.best = Math.max(stats.best, stats.streak); stats.dist[rows.length - 1]++; }
+    else stats.streak = 0;
+    Box.store.set(KEY, stats);
+    say(won ? ['Genius!', 'Magnificent!', 'Impressive!', 'Splendid!', 'Great!', 'Phew!'][rows.length - 1] : 'The word was ' + answer.toUpperCase(), won ? 'ok' : 'bad');
+    showStats(won ? rows.length : 0);
+    $('statsPanel').hidden = false;
+  }
+  function showStats(now) {
+    $('streakTop').textContent = 'Streak ' + stats.streak;
+    const pct = stats.played ? Math.round(100 * stats.wins / stats.played) : 0;
+    $('statsNums').innerHTML = [[stats.played, 'Played'], [pct, 'Win %'], [stats.streak, 'Streak'], [stats.best, 'Best']]
+      .map(([n, l]) => `<div><b>${n}</b><span>${l}</span></div>`).join('');
+    const max = Math.max(1, ...stats.dist);
+    $('dist').innerHTML = stats.dist.map((n, i) =>
+      `<span>${i + 1}</span><div><div class="bar${now === i + 1 ? ' now' : ''}" style="width:${Math.max(8, 100 * n / max)}%">${n}</div></div>`).join('');
+  }
+  $('newBtn').onclick = newGame;
+  $('statsBtn').onclick = () => { showStats(0); $('statsPanel').hidden = !$('statsPanel').hidden; $('statsBtn').blur(); };
+  showStats(0);
+  newGame();
+})();
+</script>
+</body>
+</html>

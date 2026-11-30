@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Merge</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off the Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  .scores { display: flex; gap: 8px; }
+  .sc { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 4px 12px; text-align: center; min-width: 74px; }
+  .sc small { display: block; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  .sc b { font-size: 20px; }
+  #board { position: relative; width: 100%; max-width: 440px; margin: 0 auto; aspect-ratio: 1; background: var(--cell2);
+    border-radius: 12px; touch-action: none; }
+  .slot, .t { position: absolute; width: calc((100% - 50px) / 4); height: calc((100% - 50px) / 4); border-radius: 8px; }
+  .slot { background: var(--cell); }
+  .t { display: flex; align-items: center; justify-content: center; font-weight: 800; transition: left .1s ease, top .1s ease;
+    font-size: clamp(22px, 8vw, 40px); color: #2b2620; }
+  .t.new { animation: pop .15s ease; }
+  .t.merged { animation: bump .18s ease; }
+  @keyframes pop { from { transform: scale(.3); } to { transform: scale(1); } }
+  @keyframes bump { 50% { transform: scale(1.12); } }
+  .v2 { background: #eee4da; } .v4 { background: #ede0c8; } .v8 { background: #f2b179; color: #fff; }
+  .v16 { background: #f59563; color: #fff; } .v32 { background: #f67c5f; color: #fff; } .v64 { background: #f65e3b; color: #fff; }
+  .v128 { background: #edcf72; color: #fff; font-size: clamp(18px, 6.6vw, 34px); } .v256 { background: #edcc61; color: #fff; font-size: clamp(18px, 6.6vw, 34px); }
+  .v512 { background: #edc850; color: #fff; font-size: clamp(18px, 6.6vw, 34px); }
+  .v1024, .v2048 { background: #edc53f; color: #fff; font-size: clamp(15px, 5.4vw, 28px); }
+  .vbig { background: #3c3a32; color: #fff; font-size: clamp(13px, 4.6vw, 24px); }
+  #overlay { position: absolute; inset: 0; border-radius: 12px; background: color-mix(in srgb, var(--bg) 80%, transparent);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 16px; }
+  #overlay h2 { font-size: 26px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="./">← Games</a>
+    <span class="scores"><span class="sc"><small>Score</small><b id="score">0</b></span><span class="sc"><small>Best</small><b id="best">0</b></span></span>
+  </div>
+  <h1>Merge</h1>
+  <div class="row">
+    <span class="grow note">Slide the tiles. Two equal tiles join into one.</span>
+    <button class="btn alt small" id="undo" type="button">↶ Undo</button>
+    <button class="btn small" id="new" type="button">New game</button>
+  </div>
+  <div id="board" class="board" aria-label="Merge board">
+    <div id="overlay" hidden><h2 id="ovTitle"></h2><div class="row" id="ovBtns"></div></div>
+  </div>
+  <p class="note">Swipe on the board, or use the arrow keys. Reach the 2048 tile to win.</p>
+</main>
+<script src="common.js"></script>
+<script>
+(() => {
+  const KEY = 'merge:';
+  const boardEl = document.getElementById('board'), overlay = document.getElementById('overlay');
+  let S, prev = null, nextId = 1;
+  // S: { tiles: [{id, v, r, c}], score, won, keepGoing, over }
+
+  const pos = n => `calc(10px + ${n} * ((100% - 50px) / 4 + 10px))`;
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) {
+    const d = document.createElement('div'); d.className = 'slot'; d.style.left = pos(c); d.style.top = pos(r);
+    boardEl.insertBefore(d, overlay);
+  }
+
+  const at = (r, c) => S.tiles.find(t => !t.gone && t.r === r && t.c === c);
+  function addRandom() {
+    const empty = [];
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) if (!at(r, c)) empty.push([r, c]);
+    if (!empty.length) return;
+    const [r, c] = empty[Box.rand(empty.length)];
+    S.tiles.push({ id: nextId++, v: Math.random() < 0.9 ? 2 : 4, r, c, isNew: true });
+  }
+  function newGame() {
+    S = { tiles: [], score: 0, won: false, keepGoing: false, over: false };
+    prev = null; addRandom(); addRandom(); save(); render();
+  }
+  function save() { Box.store.set(KEY + 'game', { ...S, tiles: S.tiles.map(({ id, v, r, c }) => ({ id, v, r, c })) }); }
+
+  function canMove() {
+    if (S.tiles.length < 16) return true;
+    for (const t of S.tiles) {
+      const a = at(t.r, t.c + 1), b = at(t.r + 1, t.c);
+      if ((a && a.v === t.v) || (b && b.v === t.v)) return true;
+    }
+    return false;
+  }
+  function move(dir) { // dir: 'left','right','up','down'
+    if (S.over || (S.won && !S.keepGoing)) return;
+    const snapshot = JSON.parse(JSON.stringify(S));
+    const vec = { left: [0, -1], right: [0, 1], up: [-1, 0], down: [1, 0] }[dir];
+    const order = [0, 1, 2, 3]; if (vec[0] === 1 || vec[1] === 1) order.reverse();
+    S.tiles = S.tiles.filter(t => !t.gone);
+    S.tiles.forEach(t => { t.isNew = false; t.merged = false; t.mergedFrom = false; });
+    let moved = false;
+    const merged = new Set();
+    for (const r of order) for (const c of order) {
+      const t = at(r, c); if (!t) continue;
+      let nr = r, nc = c;
+      while (true) {
+        const tr = nr + vec[0], tc = nc + vec[1];
+        if (tr < 0 || tr > 3 || tc < 0 || tc > 3) break;
+        const o = at(tr, tc);
+        if (!o) { nr = tr; nc = tc; continue; }
+        if (o.v === t.v && !merged.has(o.id)) {
+          o.v *= 2; o.merged = true; merged.add(o.id); S.score += o.v;
+          t.r = tr; t.c = tc; t.gone = true; moved = true;
+          if (o.v === 2048 && !S.won) S.won = true;
+        }
+        break;
+      }
+      if (!t.gone && (nr !== r || nc !== c)) { t.r = nr; t.c = nc; moved = true; }
+    }
+    if (!moved) { S = snapshot; return; }
+    prev = snapshot;
+    // render the slide first (gone tiles move onto their target), then drop them
+    render();
+    S.tiles = S.tiles.filter(t => !t.gone);
+    addRandom();
+    if (!canMove()) S.over = true;
+    const best = Box.store.get(KEY + 'best', 0);
+    if (S.score > best) Box.store.set(KEY + 'best', S.score);
+    save();
+    setTimeout(render, 100);
+  }
+
+  const els = new Map();
+  function render() {
+    const live = new Set();
+    for (const t of S.tiles) {
+      live.add(t.id);
+      let d = els.get(t.id);
+      if (!d) { d = document.createElement('div'); els.set(t.id, d); boardEl.insertBefore(d, overlay); }
+      const v = t.v;
+      d.className = 't ' + (v > 2048 ? 'vbig' : 'v' + v) + (t.isNew ? ' new' : '') + (t.merged ? ' merged' : '');
+      d.textContent = v; d.style.left = pos(t.c); d.style.top = pos(t.r); d.style.zIndex = t.gone ? 1 : 2;
+    }
+    for (const [id, d] of els) if (!live.has(id)) { d.remove(); els.delete(id); }
+    document.getElementById('score').textContent = S.score;
+    document.getElementById('best').textContent = Math.max(S.score, Box.store.get(KEY + 'best', 0));
+    document.getElementById('undo').disabled = !prev;
+    const btns = document.getElementById('ovBtns');
+    if (S.won && !S.keepGoing) {
+      overlay.hidden = false; document.getElementById('ovTitle').textContent = 'You made 2048!';
+      btns.innerHTML = '<button class="btn" type="button" data-k>Keep going</button><button class="btn alt" type="button" data-n>New game</button>';
+    } else if (S.over) {
+      overlay.hidden = false; document.getElementById('ovTitle').textContent = 'No moves left';
+      btns.innerHTML = '<button class="btn" type="button" data-n>New game</button>' + (prev ? '<button class="btn alt" type="button" data-u>Undo</button>' : '');
+    } else overlay.hidden = true;
+  }
+  function undo() {
+    if (!prev) return;
+    S = prev; prev = null;
+    S.tiles = S.tiles.filter(t => !t.gone); S.tiles.forEach(t => { t.isNew = false; t.merged = false; });
+    save(); render();
+  }
+  document.getElementById('ovBtns').addEventListener('click', e => {
+    if (e.target.dataset.k !== undefined) { S.keepGoing = true; save(); render(); }
+    else if (e.target.dataset.n !== undefined) newGame();
+    else if (e.target.dataset.u !== undefined) undo();
+  });
+  document.getElementById('new').onclick = () => { if (S.score < 200 || confirm('Start a new game?')) newGame(); };
+  document.getElementById('undo').onclick = undo;
+
+  document.addEventListener('keydown', e => {
+    const d = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', a: 'left', d: 'right', w: 'up', s: 'down' }[e.key];
+    if (d) { e.preventDefault(); move(d); }
+  });
+  let sx = null, sy = null;
+  boardEl.addEventListener('pointerdown', e => { if (e.target.closest('button')) return; sx = e.clientX; sy = e.clientY; });
+  boardEl.addEventListener('pointerup', e => {
+    if (sx == null) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy; sx = null;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+    move(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+  });
+  boardEl.addEventListener('pointercancel', () => { sx = null; });
+
+  const saved = Box.store.get(KEY + 'game', null);
+  if (saved && Array.isArray(saved.tiles) && saved.tiles.length) {
+    S = saved; nextId = Math.max(0, ...S.tiles.map(t => t.id)) + 1; render();
+  } else newGame();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sudoku</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off the Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  #grid { display: grid; grid-template-columns: repeat(9, 1fr); width: 100%; max-width: 440px; margin: 0 auto;
+    aspect-ratio: 1; border: 2px solid var(--ink); border-radius: 6px; overflow: hidden; background: var(--card); }
+  .c { position: relative; display: flex; align-items: center; justify-content: center; font-size: clamp(18px, 5.6vw, 26px);
+    border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); cursor: pointer; color: var(--accent); font-weight: 600; min-width: 0; }
+  .c.given { color: var(--ink); font-weight: 700; }
+  .c:nth-child(9n+3), .c:nth-child(9n+6) { border-right: 2px solid var(--ink); }
+  .c:nth-child(9n) { border-right: 0; }
+  .c.rb { border-bottom: 2px solid var(--ink); }
+  .c.lastrow { border-bottom: 0; }
+  .c.zone { background: var(--cell); }
+  .c.same { background: var(--cell2); }
+  .c.sel { background: var(--accent); color: var(--accent-ink); }
+  .c.bad { color: var(--bad); }
+  .c.sel.bad { background: var(--bad); color: #fff; }
+  .notes { position: absolute; inset: 1px; display: grid; grid-template-columns: repeat(3, 1fr); font-size: clamp(8px, 2.4vw, 11px);
+    color: var(--muted); font-weight: 500; line-height: 1; }
+  .notes span { display: flex; align-items: center; justify-content: center; }
+  .c.sel .notes { color: var(--accent-ink); }
+  #pad { display: grid; grid-template-columns: repeat(9, 1fr); gap: 4px; max-width: 440px; width: 100%; margin: 0 auto; }
+  #pad button { padding: 12px 0; font-size: 20px; min-width: 0; }
+  #pad button.done { opacity: .35; }
+  .tools { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .tools .btn[aria-pressed=true] { background: var(--ink); color: var(--bg); }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="./">← Games</a><span id="timer">0:00</span></div>
+  <h1>Sudoku</h1>
+  <div class="row">
+    <span class="seg" id="levels">
+      <button type="button" data-level="easy">Easy</button><button type="button" data-level="medium">Medium</button><button type="button" data-level="hard">Hard</button>
+    </span>
+    <button class="btn small" id="new" type="button">New puzzle</button>
+  </div>
+  <div id="grid" class="board" role="grid" aria-label="Sudoku grid"></div>
+  <div class="tools">
+    <button class="btn alt small" id="notesBtn" type="button" aria-pressed="false">✎ Notes</button>
+    <button class="btn alt small" id="erase" type="button">⌫ Erase</button>
+  </div>
+  <div id="pad" class="board"></div>
+  <p class="status" id="status"></p>
+  <p class="note">Tap a square, then a number. Turn on Notes to pencil in small candidates. Keyboard: 1–9, arrows, Backspace, N.</p>
+</main>
+<script src="common.js"></script>
+<script>
+(() => {
+  const KEY = 'sudoku:';
+  const HOLES = { easy: 38, medium: 48, hard: 56 };
+  const gridEl = document.getElementById('grid'), padEl = document.getElementById('pad');
+  const statusEl = document.getElementById('status'), timerEl = document.getElementById('timer');
+  let level = Box.store.get(KEY + 'level', 'easy');
+  let S = null; // {level, sol:[81], given:[81 bool], val:[81], notes:[81 arrays], time, done}
+  let sel = -1, notesMode = false, tick = null;
+
+  const rowOf = i => Math.floor(i / 9), colOf = i => i % 9, boxOf = i => Math.floor(rowOf(i) / 3) * 3 + Math.floor(colOf(i) / 3);
+  const PEERS = [];
+  for (let i = 0; i < 81; i++) {
+    const p = [];
+    for (let j = 0; j < 81; j++) if (j !== i && (rowOf(j) === rowOf(i) || colOf(j) === colOf(i) || boxOf(j) === boxOf(i))) p.push(j);
+    PEERS.push(p);
+  }
+  const canPlace = (g, i, v) => PEERS[i].every(j => g[j] !== v);
+
+  function fill(g) {
+    const i = g.indexOf(0);
+    if (i < 0) return true;
+    for (const v of Box.shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9])) {
+      if (canPlace(g, i, v)) { g[i] = v; if (fill(g)) return true; g[i] = 0; }
+    }
+    return false;
+  }
+  // count solutions up to 2, choosing the cell with fewest options; limited by a node budget
+  function count(g, budget) {
+    let best = -1, bestOpts = null;
+    for (let i = 0; i < 81; i++) {
+      if (g[i]) continue;
+      const opts = [];
+      for (let v = 1; v <= 9; v++) if (canPlace(g, i, v)) opts.push(v);
+      if (!opts.length) return 0;
+      if (!bestOpts || opts.length < bestOpts.length) { best = i; bestOpts = opts; if (opts.length === 1) break; }
+    }
+    if (best < 0) return 1;
+    let n = 0;
+    for (const v of bestOpts) {
+      if (--budget.n < 0) return 2; // out of budget: treat as not unique
+      g[best] = v; n += count(g, budget); g[best] = 0;
+      if (n > 1) return n;
+    }
+    return n;
+  }
+  function generate(lv) {
+    const sol = new Array(81).fill(0); fill(sol);
+    const g = sol.slice(); let holes = 0; const target = HOLES[lv];
+    const t0 = performance.now();
+    for (const i of Box.shuffle([...Array(81).keys()])) {
+      if (holes >= target || performance.now() - t0 > 700) break;
+      const keep = g[i]; g[i] = 0;
+      if (count(g.slice(), { n: 4000 }) === 1) holes++; else g[i] = keep;
+    }
+    return { level: lv, sol, given: g.map(v => v > 0), val: g.slice(), notes: g.map(() => []), time: 0, done: false };
+  }
+
+  function save() { Box.store.set(KEY + 'game', S); }
+  function newGame() {
+    statusEl.textContent = 'Making a puzzle…';
+    setTimeout(() => { S = generate(level); sel = -1; save(); statusEl.textContent = ''; build(); render(); startTimer(); }, 20);
+  }
+  const fmt = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  function startTimer() {
+    clearInterval(tick);
+    timerEl.textContent = fmt(S.time);
+    tick = setInterval(() => {
+      if (S.done || document.hidden) return;
+      S.time++; timerEl.textContent = fmt(S.time);
+      if (S.time % 5 === 0) save();
+    }, 1000);
+  }
+
+  function build() {
+    gridEl.innerHTML = '';
+    for (let i = 0; i < 81; i++) {
+      const d = document.createElement('div');
+      d.className = 'c' + (rowOf(i) === 2 || rowOf(i) === 5 ? ' rb' : '') + (rowOf(i) === 8 ? ' lastrow' : '');
+      d.dataset.i = i; d.setAttribute('role', 'gridcell');
+      gridEl.appendChild(d);
+    }
+  }
+  function conflict(i) {
+    const v = S.val[i];
+    return v && PEERS[i].some(j => S.val[j] === v);
+  }
+  function render() {
+    const sv = sel >= 0 ? S.val[sel] : 0;
+    const cells = gridEl.children;
+    for (let i = 0; i < 81; i++) {
+      const d = cells[i], v = S.val[i];
+      let cls = 'c' + (rowOf(i) === 2 || rowOf(i) === 5 ? ' rb' : '') + (rowOf(i) === 8 ? ' lastrow' : '');
+      if (S.given[i]) cls += ' given';
+      if (sel >= 0 && i !== sel && (rowOf(i) === rowOf(sel) || colOf(i) === colOf(sel) || boxOf(i) === boxOf(sel))) cls += ' zone';
+      if (sv && v === sv && i !== sel) cls += ' same';
+      if (i === sel) cls += ' sel';
+      if (conflict(i)) cls += ' bad';
+      d.className = cls;
+      if (v) d.textContent = v;
+      else if (S.notes[i].length) d.innerHTML = '<div class="notes">' + [1,2,3,4,5,6,7,8,9].map(n => `<span>${S.notes[i].includes(n) ? n : ''}</span>`).join('') + '</div>';
+      else d.textContent = '';
+    }
+    const counts = Array(10).fill(0); S.val.forEach(v => counts[v]++);
+    [...padEl.children].forEach((b, k) => b.classList.toggle('done', counts[k + 1] >= 9));
+    document.querySelectorAll('[data-level]').forEach(b => b.setAttribute('aria-pressed', b.dataset.level === level));
+    document.getElementById('notesBtn').setAttribute('aria-pressed', notesMode);
+  }
+  function input(n) {
+    if (S.done || sel < 0 || S.given[sel]) return;
+    if (notesMode && n) {
+      if (S.val[sel]) return;
+      const a = S.notes[sel], k = a.indexOf(n);
+      if (k >= 0) a.splice(k, 1); else a.push(n);
+    } else {
+      S.val[sel] = S.val[sel] === n ? 0 : n; S.notes[sel] = [];
+      if (n && S.val[sel]) PEERS[sel].forEach(j => { const k = S.notes[j].indexOf(n); if (k >= 0) S.notes[j].splice(k, 1); });
+    }
+    checkWin(); save(); render();
+  }
+  function checkWin() {
+    if (S.val.every((v, i) => v === S.sol[i])) {
+      S.done = true;
+      const bk = KEY + 'best:' + S.level, best = Box.store.get(bk, null);
+      const rec = best == null || S.time < best;
+      if (rec) Box.store.set(bk, S.time);
+      statusEl.innerHTML = `<span class="ok">Solved in ${fmt(S.time)}!</span>` + (rec ? ' New best for ' + S.level + '.' : ' Best: ' + fmt(best));
+    }
+  }
+
+  for (let n = 1; n <= 9; n++) {
+    const b = document.createElement('button'); b.className = 'btn alt'; b.type = 'button'; b.textContent = n;
+    b.onclick = () => input(n); padEl.appendChild(b);
+  }
+  gridEl.addEventListener('click', e => {
+    const c = e.target.closest('.c'); if (!c) return;
+    sel = +c.dataset.i; render();
+  });
+  document.getElementById('erase').onclick = () => {
+    if (sel < 0 || S.given[sel] || S.done) return;
+    S.val[sel] = 0; S.notes[sel] = []; save(); render();
+  };
+  document.getElementById('notesBtn').onclick = () => { notesMode = !notesMode; render(); };
+  document.getElementById('new').onclick = () => {
+    if (!S.done && S.val.some((v, i) => v && !S.given[i]) && !confirm('Start a new puzzle? This one will be lost.')) return;
+    newGame();
+  };
+  document.querySelectorAll('[data-level]').forEach(b => b.onclick = () => {
+    if (b.dataset.level === level) return;
+    if (!S.done && S.val.some((v, i) => v && !S.given[i]) && !confirm('Switch level and start a new puzzle?')) return;
+    level = b.dataset.level; Box.store.set(KEY + 'level', level); newGame();
+  });
+  document.addEventListener('keydown', e => {
+    if (!S) return;
+    if (e.key >= '1' && e.key <= '9') input(+e.key);
+    else if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') document.getElementById('erase').click();
+    else if (e.key === 'n' || e.key === 'N') { notesMode = !notesMode; render(); }
+    else if (e.key.startsWith('Arrow')) {
+      if (sel < 0) sel = 0;
+      else {
+        const d = { ArrowUp: -9, ArrowDown: 9, ArrowLeft: -1, ArrowRight: 1 }[e.key];
+        const r = sel + d; if (r >= 0 && r < 81 && (Math.abs(d) === 9 || rowOf(r) === rowOf(sel))) sel = r;
+      }
+      e.preventDefault(); render();
+    }
+  });
+
+  const saved = Box.store.get(KEY + 'game', null);
+  if (saved && saved.sol && saved.val && saved.val.length === 81) {
+    S = saved; level = S.level; build(); render(); startTimer();
+    if (S.done) statusEl.innerHTML = '<span class="ok">Solved!</span> Tap New puzzle for another.';
+  } else newGame();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tic-tac-toe</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off the Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  #grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; width: min(100%, 330px); margin: 0 auto; }
+  #grid button { aspect-ratio: 1; border: 0; border-radius: 12px; background: var(--cell); color: var(--ink);
+    font: 700 56px/1 system-ui, sans-serif; cursor: pointer; padding: 0; touch-action: manipulation; }
+  #grid button.x { color: var(--p1); } #grid button.o { color: var(--p2); }
+  #grid button.win { background: var(--cell2); outline: 3px solid var(--ok); }
+  .score { display: flex; justify-content: space-around; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="./">← Games</a><span>Tic-tac-toe</span></div>
+  <h1>Tic-tac-toe</h1>
+  <div id="lobby"></div>
+  <section id="game" class="panel" hidden>
+    <p class="status" id="status"></p>
+    <div id="grid" class="board"></div>
+    <div class="score"><span class="p1" id="s0"></span><span id="sd"></span><span class="p2" id="s1"></span></div>
+    <div class="row"><button class="btn" id="again" type="button">New game</button><button class="btn alt" id="menu" type="button">Menu</button></div>
+  </section>
+</main>
+<script src="common.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const LINES = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+const MARK = ['X', 'O'];
+let S, ses, aiTimer = null, sending = false, again = false;
+
+function newState(prev) {
+  const round = prev ? prev.round + 1 : 0;
+  return { round, seq: prev ? prev.seq + 1 : 0, b: Array(9).fill(null), turn: round % 2, winner: null, line: null,
+    score: prev ? prev.score : [0, 0, 0] };
+}
+function winOf(b) {
+  for (const l of LINES) if (b[l[0]] !== null && b[l[0]] === b[l[1]] && b[l[1]] === b[l[2]]) return { p: b[l[0]], line: l };
+  return b.every(v => v !== null) ? { p: 'draw', line: null } : null;
+}
+function name(p) {
+  if (ses.mode === 'ai') return p === 0 ? 'You' : 'Computer';
+  if (ses.mode === 'online') return p === ses.me ? 'You' : 'Them';
+  return 'Player ' + MARK[p];
+}
+
+function play(i) {
+  if (S.winner !== null || S.b[i] !== null) return;
+  S.b[i] = S.turn;
+  const w = winOf(S.b);
+  if (w) { S.winner = w.p; S.line = w.line; S.score[w.p === 'draw' ? 2 : w.p]++; }
+  else S.turn = 1 - S.turn;
+  S.seq++;
+  render(); push();
+}
+
+// ---- computer
+function minimax(b, p, me) {
+  const w = winOf(b);
+  if (w) return w.p === 'draw' ? 0 : (w.p === me ? 10 : -10);
+  let best = p === me ? -99 : 99;
+  for (let i = 0; i < 9; i++) if (b[i] === null) {
+    b[i] = p; const v = minimax(b, 1 - p, me) * 0.9; b[i] = null;
+    best = p === me ? Math.max(best, v) : Math.min(best, v);
+  }
+  return best;
+}
+function aiMove() {
+  const me = 1, free = S.b.map((v, i) => v === null ? i : -1).filter(i => i >= 0);
+  for (const i of free) { const b = S.b.slice(); b[i] = me; if (winOf(b)?.p === me) return i; }
+  if (ses.level === 'easy' || Math.random() < 0.2) return free[Box.rand(free.length)];
+  let best = -999, picks = [];
+  for (const i of free) {
+    const b = S.b.slice(); b[i] = me; const v = minimax(b, 1 - me, me);
+    if (v > best) { best = v; picks = [i]; } else if (v === best) picks.push(i);
+  }
+  return picks[Box.rand(picks.length)];
+}
+function maybeAI() {
+  if (ses.mode !== 'ai' || S.turn !== 1 || S.winner !== null || aiTimer) return;
+  aiTimer = setTimeout(() => { aiTimer = null; if (S.turn === 1 && S.winner === null) play(aiMove()); }, 450);
+}
+
+// ---- drawing (purely from state)
+function render() {
+  const grid = $('#grid');
+  if (!grid.children.length) for (let i = 0; i < 9; i++) {
+    const b = document.createElement('button'); b.type = 'button'; b.dataset.i = i; grid.append(b);
+  }
+  [...grid.children].forEach((el, i) => {
+    const v = S.b[i];
+    el.textContent = v === null ? '' : MARK[v];
+    el.className = (v === 0 ? 'x' : v === 1 ? 'o' : '') + (S.line && S.line.includes(i) ? ' win' : '');
+    el.setAttribute('aria-label', 'Square ' + (i + 1) + (v === null ? '' : ' ' + MARK[v]));
+  });
+  let st;
+  if (S.winner === 'draw') st = "It's a draw!";
+  else if (S.winner !== null) st = ses.mode === 'local' ? name(S.winner) + ' wins!' : (name(S.winner) === 'You' ? 'You win!' : name(S.winner) + ' wins!');
+  else if (ses.mode === 'online') st = S.turn === ses.me ? 'Your turn (' + MARK[ses.me] + ')' : 'Waiting for the other phone…';
+  else if (ses.mode === 'ai') st = S.turn === 0 ? 'Your turn (X)' : 'Computer is thinking…';
+  else st = 'Player ' + MARK[S.turn] + "'s turn";
+  $('#status').textContent = st;
+  $('#s0').textContent = name(0) + ' (X): ' + S.score[0];
+  $('#s1').textContent = name(1) + ' (O): ' + S.score[1];
+  $('#sd').textContent = 'Draws: ' + S.score[2];
+  maybeAI();
+}
+function myTurn() {
+  if (S.winner !== null) return false;
+  if (ses.mode === 'online') return S.turn === ses.me;
+  if (ses.mode === 'ai') return S.turn === 0;
+  return true;
+}
+
+// ---- two-phone sync: every change bumps seq; older states from the box are ignored
+async function push() {
+  if (ses.mode !== 'online') return;
+  if (sending) { again = true; return; }
+  sending = true;
+  try { do { again = false; await ses.send(S); } while (again); }
+  catch (e) { if (e.status === 404) gone(); else { $('#status').textContent = 'Trying to reach the box…'; setTimeout(push, 2000); } }
+  finally { sending = false; }
+}
+function remote(st) {
+  if (!st) return;
+  if (st.seq < S.seq) { push(); return; }
+  S = st; render();
+}
+function gone() { $('#status').textContent = 'The game on the box has ended. Tap Menu.'; }
+
+$('#grid').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (b && myTurn()) play(+b.dataset.i);
+});
+$('#again').onclick = () => { clearTimeout(aiTimer); aiTimer = null; S = newState(S); render(); push(); };
+$('#menu').onclick = () => { ses.end(); location.reload(); };
+
+Box.lobby($('#lobby'), {
+  game: 'tictactoe', firstState: () => newState(),
+  onStart(session, remoteState) {
+    ses = session; S = remoteState || newState();
+    $('#game').hidden = false;
+    if (ses.mode === 'online') { ses.onGone = gone; ses.onRemote(remote); }
+    render();
+  },
+});
+</script>
+</body>
+</html>

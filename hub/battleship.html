@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Battleship</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off the Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  .sea { display: grid; grid-template-columns: 18px repeat(10, 1fr); gap: 2px; width: min(100%, 340px); margin: 0 auto; }
+  .sea.small { width: 190px; gap: 1px; grid-template-columns: 12px repeat(10, 1fr); }
+  .sea > div { aspect-ratio: 1; border-radius: 3px; background: var(--cell); position: relative; display: grid; place-items: center; }
+  .sea > .lbl { background: none; color: var(--muted); font-size: 11px; }
+  .sea.small > .lbl { font-size: 8px; }
+  .sea.target > .c { cursor: pointer; }
+  .sea > .ship { background: var(--muted); }
+  .sea > .hide { background: var(--cell2); }
+  .sea > .miss::after { content: ""; width: 26%; height: 26%; border-radius: 50%; background: var(--muted); }
+  .sea > .hit { background: var(--p1); }
+  .sea > .hit::after { content: "✕"; color: #fff; font-weight: 700; font-size: 15px; line-height: 1; }
+  .sea.small > .hit::after { font-size: 9px; }
+  .sea > .sunk { background: var(--ink); }
+  .sea > .sunk::after { content: ""; }
+  .sea > .last { outline: 2px solid var(--warn); outline-offset: 1px; z-index: 1; }
+  .fleet { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; font-size: 13px; }
+  .fleet span { border: 1px solid var(--line); border-radius: 8px; padding: 2px 8px; }
+  .fleet .gone { text-decoration: line-through; color: var(--muted); }
+  #cover { min-height: 340px; place-items: center; text-align: center; cursor: pointer; }
+  #cover h2 { font-size: 22px; }
+  .lab { text-align: center; margin: 0; font-weight: 600; font-size: 15px; }
+  .big { font-size: 22px; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="./">← Games</a><span>Battleship</span></div>
+  <h1>Battleship</h1>
+  <div id="lobby"></div>
+  <section id="game" hidden>
+    <div class="panel" id="cover" hidden role="button" tabindex="0"><div><h2 id="coverText"></h2><p class="note">No peeking at the other player's ships!</p></div></div>
+    <div class="panel" id="play">
+      <p class="status" id="status"></p>
+      <p class="note" id="info"></p>
+      <p class="lab" id="bigLab"></p>
+      <div class="sea board" id="big"></div>
+      <div class="fleet" id="fleetList"></div>
+      <div class="row" id="setupBtns"><button class="btn alt grow" id="shuffle" type="button">Shuffle ships</button><button class="btn grow" id="ready" type="button">Ready</button></div>
+      <div id="mineWrap"><p class="lab" id="smallLab">Your fleet</p><div class="sea small" id="small"></div></div>
+      <div class="row"><button class="btn" id="again" type="button">New game</button><button class="btn alt" id="menu" type="button">Menu</button></div>
+    </div>
+  </section>
+</main>
+<script src="common.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const SHIPS = [['Carrier', 5], ['Battleship', 4], ['Cruiser', 3], ['Submarine', 3], ['Destroyer', 2]];
+const COLS = 'ABCDEFGHIJ';
+const coord = i => COLS[i % 10] + (Math.floor(i / 10) + 1);
+let S, ses, view = 0, cover = null, lock = false, mine = null, aiTimer = null, sending = false, again = false;
+
+function randomFleet() {
+  const used = new Set(), fleet = [];
+  for (const [name, n] of SHIPS) {
+    for (;;) {
+      const hor = Math.random() < 0.5, r = Box.rand(hor ? 10 : 11 - n), c = Box.rand(hor ? 11 - n : 10);
+      const cells = Array.from({ length: n }, (_, k) => hor ? r * 10 + c + k : (r + k) * 10 + c);
+      if (cells.some(x => used.has(x))) continue;
+      cells.forEach(x => used.add(x)); fleet.push({ name, cells }); break;
+    }
+  }
+  return fleet;
+}
+function newState(prev) {
+  return { round: prev ? prev.round + 1 : 0, seq: prev ? prev.seq + 1 : 0, phase: 'setup',
+    fleets: [randomFleet(), randomFleet()], ready: [false, false], shots: [Array(100).fill(0), Array(100).fill(0)],
+    turn: 0, winner: null, last: null, score: prev ? prev.score : [0, 0] };
+}
+// ships of player p that the other player has sunk
+const sunkShips = p => S.fleets[p].filter(s => s.cells.every(i => S.shots[1 - p][i] === 2));
+const shipAt = (p, i) => S.fleets[p].find(s => s.cells.includes(i));
+function name(p) {
+  if (ses.mode === 'ai') return p === 0 ? 'You' : 'Computer';
+  if (ses.mode === 'online') return p === ses.me ? 'You' : 'Them';
+  return 'Player ' + (p + 1);
+}
+
+// ---- actions
+function fire(i) {
+  const p = S.turn, foe = 1 - p;
+  if (S.phase !== 'play' || S.shots[p][i]) return;
+  const ship = shipAt(foe, i);
+  S.shots[p][i] = ship ? 2 : 1;
+  const sunk = ship && ship.cells.every(x => S.shots[p][x] === 2) ? ship.name : null;
+  S.last = { p, i, hit: !!ship, sunk };
+  if (sunkShips(foe).length === SHIPS.length) { S.phase = 'over'; S.winner = p; S.score[p]++; }
+  else S.turn = foe;
+  S.seq++;
+  if (ses.mode === 'local' && S.phase === 'play') {
+    lock = true; const seq = S.seq;
+    setTimeout(() => { if (S.seq !== seq) return; lock = false; cover = S.turn; render(); }, 1400);
+  }
+  render(); push();
+}
+function shuffleMine() {
+  if (S.phase !== 'setup' || S.ready[view]) return;
+  S.fleets[view] = randomFleet(); S.seq++; remember(); render(); push();
+}
+function readyMine() {
+  if (S.phase !== 'setup' || S.ready[view]) return;
+  S.ready[view] = true;
+  startIfReady(); S.seq++; remember();
+  if (ses.mode === 'local' && S.phase === 'setup') cover = 1 - view;
+  else if (ses.mode === 'local') cover = 0;
+  render(); push();
+}
+function startIfReady() { if (S.ready[0] && S.ready[1]) { S.phase = 'play'; S.turn = 0; } }
+function remember() { if (ses.mode === 'online') mine = { round: S.round, fleet: S.fleets[ses.me], ready: S.ready[ses.me] }; }
+
+// ---- computer (always player 1)
+function aiShot() {
+  const s = S.shots[1], free = [];
+  for (let i = 0; i < 100; i++) if (!s[i]) free.push(i);
+  if (ses.level === 'easy') return free[Box.rand(free.length)];
+  const sunk = new Set(sunkShips(0).flatMap(x => x.cells));
+  const open = s.map((v, i) => v === 2 && !sunk.has(i) ? i : -1).filter(i => i >= 0);
+  const isOpen = (r, c) => r >= 0 && r < 10 && c >= 0 && c < 10 && open.includes(r * 10 + c);
+  const isFree = (r, c) => r >= 0 && r < 10 && c >= 0 && c < 10 && !s[r * 10 + c];
+  const line = new Set(), near = new Set();
+  for (const h of open) {
+    const r = Math.floor(h / 10), c = h % 10;
+    for (const [dr, dc] of [[0, 1], [1, 0]]) {
+      if (!isOpen(r + dr, c + dc) && !isOpen(r - dr, c - dc)) continue;
+      for (const sg of [1, -1]) {          // walk along the run of hits, then the first unknown square
+        let rr = r, cc = c;
+        while (isOpen(rr, cc)) { rr += dr * sg; cc += dc * sg; }
+        if (isFree(rr, cc)) line.add(rr * 10 + cc);
+      }
+    }
+    for (const [dr, dc] of [[0, 1], [1, 0], [0, -1], [-1, 0]]) if (isFree(r + dr, c + dc)) near.add((r + dr) * 10 + c + dc);
+  }
+  const pool = line.size ? [...line] : near.size ? [...near] : free.filter(i => (Math.floor(i / 10) + i) % 2 === 0);
+  const pick = pool.length ? pool : free;
+  return pick[Box.rand(pick.length)];
+}
+function maybeAI() {
+  if (ses.mode !== 'ai' || S.phase !== 'play' || S.turn !== 1 || aiTimer) return;
+  aiTimer = setTimeout(() => { aiTimer = null; if (S.phase === 'play' && S.turn === 1) fire(aiShot()); }, 700);
+}
+
+// ---- drawing (purely from state plus who is looking)
+function sea(el, small) {
+  if (el.children.length) return [...el.querySelectorAll('.c')];
+  el.append(Object.assign(document.createElement('div'), { className: 'lbl' }));
+  for (const ch of COLS) el.append(Object.assign(document.createElement('div'), { className: 'lbl', textContent: ch }));
+  for (let r = 0; r < 10; r++) {
+    el.append(Object.assign(document.createElement('div'), { className: 'lbl', textContent: r + 1 }));
+    for (let c = 0; c < 10; c++) { const d = document.createElement('div'); d.dataset.i = r * 10 + c; el.append(d); }
+  }
+  [...el.children].forEach(d => { if (d.dataset.i) d.classList.add('c'); });
+  return [...el.querySelectorAll('.c')];
+}
+function paintOwn(cells, p) {     // p's ships with the other side's shots
+  const shots = S.shots[1 - p], sunk = new Set(sunkShips(p).flatMap(x => x.cells)), ships = new Set(S.fleets[p].flatMap(x => x.cells));
+  cells.forEach((d, i) => {
+    d.className = 'c' + (sunk.has(i) ? ' sunk' : shots[i] === 2 ? ' hit' : shots[i] === 1 ? ' miss' : ships.has(i) ? ' ship' : '') +
+      (S.last && S.last.p !== p && S.last.i === i ? ' last' : '');
+  });
+}
+function paintEnemy(cells, p) {   // what p knows about the other fleet
+  const foe = 1 - p, shots = S.shots[p], sunk = new Set(sunkShips(foe).flatMap(x => x.cells));
+  const reveal = S.phase === 'over' ? new Set(S.fleets[foe].flatMap(x => x.cells)) : new Set();
+  cells.forEach((d, i) => {
+    d.className = 'c' + (sunk.has(i) ? ' sunk' : shots[i] === 2 ? ' hit' : shots[i] === 1 ? ' miss' : reveal.has(i) ? ' ship' : '') +
+      (S.last && S.last.p === p && S.last.i === i ? ' last' : '');
+  });
+}
+function myTurn() {
+  if (S.phase !== 'play' || lock || cover !== null) return false;
+  if (ses.mode === 'online') return S.turn === ses.me;
+  if (ses.mode === 'ai') return S.turn === 0;
+  return S.turn === view;
+}
+function render() {
+  if (ses.mode === 'online') view = ses.me;
+  else if (ses.mode === 'ai') view = 0;
+  else if (S.phase === 'setup' && cover === null) view = S.ready[0] ? 1 : 0;
+  else if (S.phase === 'over') cover = null;
+
+  $('#cover').hidden = cover === null; $('#play').hidden = cover !== null;
+  if (cover !== null) {
+    $('#coverText').textContent = `Pass the phone to Player ${cover + 1} — tap when ready`;
+    return;
+  }
+  const setup = S.phase === 'setup', big = sea($('#big')), small = sea($('#small'), true);
+  $('#big').classList.toggle('target', !setup);
+  $('#setupBtns').hidden = !setup; $('#mineWrap').hidden = setup; $('#fleetList').hidden = setup;
+  $('#shuffle').disabled = $('#ready').disabled = S.ready[view];
+  const who = ses.mode === 'local' ? 'Player ' + (view + 1) + ': ' : '';
+  if (setup) {
+    $('#bigLab').textContent = who + 'your ships';
+    paintOwn(big, view);
+  } else {
+    $('#bigLab').textContent = (ses.mode === 'local' ? 'Player ' + (view + 1) + ' — ' : '') + "Enemy waters";
+    paintEnemy(big, view); paintOwn(small, view);
+    const gone = new Set(sunkShips(1 - view).map(s => s.name));
+    $('#fleetList').innerHTML = SHIPS.map(([n, k]) => `<span class="${gone.has(n) ? 'gone' : ''}">${n} ${k}</span>`).join('');
+    $('#smallLab').textContent = (ses.mode === 'local' ? 'Player ' + (view + 1) + "'s" : 'Your') + ' fleet';
+  }
+  let st, info = '';
+  if (setup) {
+    if (!S.ready[view]) { st = 'Place your ships'; info = 'Shuffle until you like it, then tap Ready.'; }
+    else st = ses.mode === 'online' ? 'Waiting for the other phone…' : 'Ready!';
+  } else if (S.phase === 'over') {
+    st = ses.mode === 'local' ? name(S.winner) + ' wins!' : S.winner === view ? 'You win! All their ships are sunk.' : name(S.winner) + ' wins!';
+    info = `Score: ${name(0)}: ${S.score[0]} · ${name(1)}: ${S.score[1]}`;
+  } else {
+    if (ses.mode === 'online') st = S.turn === ses.me ? 'Your turn — fire!' : 'Waiting for the other phone…';
+    else if (ses.mode === 'ai') st = S.turn === 0 ? 'Your turn — fire!' : 'Computer is thinking…';
+    else st = lock ? 'Pass the phone…' : `Player ${S.turn + 1}'s turn — fire!`;
+  }
+  if (S.last && !setup) {
+    const L = S.last, by = ses.mode === 'local' ? 'Player ' + (L.p + 1) : L.p === view ? 'You' : name(L.p);
+    info = `${by} fired at ${coord(L.i)} — ${L.sunk ? 'sunk the ' + L.sunk + '!' : L.hit ? 'hit!' : 'miss.'}` + (info ? ' ' + info : '');
+  }
+  $('#status').textContent = st; $('#info').textContent = info;
+  $('#status').className = 'status' + (S.phase === 'over' ? (S.winner === view || ses.mode === 'local' ? ' ok' : ' bad') : '');
+  maybeAI();
+}
+
+// ---- two-phone sync: every change bumps seq; older states from the box are ignored
+async function push() {
+  if (ses.mode !== 'online') return;
+  if (sending) { again = true; return; }
+  sending = true;
+  try { do { again = false; await ses.send(S); } while (again); }
+  catch (e) { if (e.status === 404) gone(); else { $('#status').textContent = 'Trying to reach the box…'; setTimeout(push, 2000); } }
+  finally { sending = false; }
+}
+function remote(st) {
+  if (!st) return;
+  if (st.seq < S.seq) { push(); return; }
+  S = st;
+  // both phones may change the setup at the same moment: keep my own fleet / Ready if the box lost them
+  if (S.phase === 'setup' && mine && mine.round === S.round &&
+      (JSON.stringify(S.fleets[ses.me]) !== JSON.stringify(mine.fleet) || S.ready[ses.me] !== mine.ready)) {
+    S.fleets[ses.me] = mine.fleet; S.ready[ses.me] = mine.ready; startIfReady(); S.seq++; render(); push(); return;
+  }
+  render();
+}
+function gone() { $('#status').textContent = 'The game on the box has ended. Tap Menu.'; }
+
+$('#big').addEventListener('click', e => {
+  const d = e.target.closest('.c'); if (d && myTurn()) fire(+d.dataset.i);
+});
+$('#cover').onclick = () => { view = cover; cover = null; render(); };
+$('#shuffle').onclick = shuffleMine;
+$('#ready').onclick = readyMine;
+$('#again').onclick = () => {
+  clearTimeout(aiTimer); aiTimer = null; lock = false; cover = null; mine = null;
+  S = newState(S); if (ses.mode === 'ai') S.ready[1] = true;
+  render(); push();
+};
+$('#menu').onclick = () => { ses.end(); location.reload(); };
+
+Box.lobby($('#lobby'), {
+  game: 'battleship', firstState: () => newState(),
+  onStart(session, remoteState) {
+    ses = session; S = remoteState || newState();
+    if (ses.mode === 'ai') S.ready[1] = true;
+    $('#game').hidden = false;
+    if (ses.mode === 'online') { ses.onGone = gone; ses.onRemote(remote); }
+    render();
+  },
+});
+</script>
+</body>
+</html>

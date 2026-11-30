@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ByteBound: Off the Web</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off the Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  main { max-width: 720px; }
+  .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .game { display: grid; gap: 4px; padding: 14px; border-radius: 14px; background: var(--card); border: 1px solid var(--line);
+          text-decoration: none; color: inherit; border-left: 4px solid var(--tint, var(--accent)); }
+  .game b { font-size: 16px; }
+  .game span { color: var(--muted); font-size: 13.5px; line-height: 1.35; }
+  .game:active { transform: scale(.98); }
+  h2 { margin-top: 6px; }
+  .people { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
+  .person { display: grid; justify-items: center; gap: 6px; padding: 14px 6px 12px; border-radius: 14px; background: var(--card);
+            border: 1px solid var(--line); color: inherit; font: inherit; cursor: pointer; min-width: 0; }
+  .person b { font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .person .face { width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center; color: #fff;
+                  font: 700 24px/1 system-ui, sans-serif; }
+  .person.add .face { background: none; border: 2px dashed var(--line); color: var(--muted); }
+  .person.last { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .person:active { transform: scale(.97); }
+  .editing .person:not(.add) .face::after { content: "✎"; font-size: 15px; position: absolute; }
+  .editing .person:not(.add) .face { position: relative; opacity: .75; }
+  .swatches { display: flex; gap: 8px; flex-wrap: wrap; }
+  .swatches button { width: 36px; height: 36px; border-radius: 50%; border: 3px solid transparent; cursor: pointer; }
+  .swatches button[aria-pressed=true] { border-color: var(--ink); }
+  .playing { display: flex; align-items: center; gap: 8px; }
+  .playing .grow { flex: 1; min-width: 0; }
+  label.check { display: flex; gap: 8px; align-items: flex-start; font-size: 14.5px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><span class="note">Works with no internet</span><span class="note" id="ready"></span></div>
+  <h1>ByteBound: Off the Web</h1>
+  <p class="note" id="install" hidden>To keep these on your phone: tap <b>Share</b> → <b>Add to Home Screen</b>. After that, open them from the Home Screen icon, even with no signal.</p>
+
+  <h2>Adventure</h2>
+  <div class="grid" style="--tint: #6a4fb3">
+    <a class="game" href="wyldbound.html"><b>WyldBound</b><span>Catch, train and battle Wyldkin across three regions</span></a>
+  </div>
+
+  <h2>Two players</h2>
+  <p class="note">Play the computer, or pass one phone back and forth.</p>
+  <div class="grid" style="--tint: var(--p1)">
+    <a class="game" href="checkers.html"><b>Checkers</b><span>Classic jumps and kings</span></a>
+    <a class="game" href="connect4.html"><b>Connect Four</b><span>Drop discs, line up four</span></a>
+    <a class="game" href="battleship.html"><b>Battleship</b><span>Find and sink the fleet</span></a>
+    <a class="game" href="tictactoe.html"><b>Tic-Tac-Toe</b><span>Quick rounds</span></a>
+  </div>
+
+  <h2>Puzzles</h2>
+  <div class="grid" style="--tint: var(--p2)">
+    <a class="game" href="sudoku.html"><b>Sudoku</b><span>Easy to hard, endless puzzles</span></a>
+    <a class="game" href="solitaire.html"><b>Solitaire</b><span>Klondike, draw 1 or 3</span></a>
+    <a class="game" href="minesweeper.html"><b>Minesweeper</b><span>Dig carefully</span></a>
+    <a class="game" href="merge.html"><b>Merge</b><span>Slide and combine numbers</span></a>
+  </div>
+
+  <h2>Words</h2>
+  <div class="grid" style="--tint: var(--ok)">
+    <a class="game" href="words.html"><b>Five Letters</b><span>Guess the word in six tries</span></a>
+    <a class="game" href="hangman.html"><b>Hangman</b><span>Guess before the drawing's done</span></a>
+    <a class="game" href="wordsearch.html"><b>Word Search</b><span>States, parks, road trip and more</span></a>
+  </div>
+
+  <h2>Arcade</h2>
+  <div class="grid" style="--tint: var(--warn)">
+    <a class="game" href="roadtrip.html"><b>Highway Dodge</b><span>Weave through traffic, grab fuel</span></a>
+    <a class="game" href="snake.html"><b>Snake</b><span>Eat, grow, don't crash</span></a>
+  </div>
+
+</main>
+<script src="common.js"></script>
+<script>
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  document.getElementById('install').hidden = !!standalone;
+  if ('serviceWorker' in navigator) navigator.serviceWorker.ready.then(() => { document.getElementById('ready').textContent = 'Saved for offline ✓'; });
+</script>
+</body>
+</html>

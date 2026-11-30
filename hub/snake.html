@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snake</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off the Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  .wrap { width: min(100%, 360px); margin: 0 auto; position: relative; }
+  #cv { display: block; width: 100%; aspect-ratio: 1; border-radius: 12px; border: 1px solid var(--line); touch-action: none; }
+  .over { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    background: color-mix(in srgb, var(--bg) 75%, transparent); border-radius: 12px; text-align: center; padding: 16px; }
+  .over p { margin: 0; font-weight: 700; font-size: 20px; }
+  .pad { display: grid; grid-template-columns: repeat(3, 60px); grid-template-rows: repeat(2, 52px); gap: 6px; justify-content: center; }
+  .pad button { border: 0; border-radius: 10px; background: var(--cell2); color: var(--ink); font-size: 22px; cursor: pointer; touch-action: manipulation; }
+  .pad [data-d=up] { grid-column: 2; }
+  .pad [data-d=left] { grid-column: 1; grid-row: 2; }
+  .pad [data-d=down] { grid-column: 2; grid-row: 2; }
+  .pad [data-d=right] { grid-column: 3; grid-row: 2; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="./">← Games</a><span id="scoreTop">Score 0 · Best 0</span></div>
+  <h1>Snake</h1>
+  <div class="row">
+    <span class="seg" id="speeds">
+      <button type="button" data-s="slow">Slow</button>
+      <button type="button" data-s="normal">Normal</button>
+      <button type="button" data-s="fast">Fast</button>
+    </span>
+    <button class="btn alt small" id="pauseBtn" type="button">Pause</button>
+  </div>
+  <div class="wrap board">
+    <canvas id="cv"></canvas>
+    <div class="over" id="over"><p id="overText">Snake</p><span class="note" id="overNote">Swipe, use arrow keys, or the buttons below.</span>
+      <button class="btn" id="goBtn" type="button">Start</button></div>
+  </div>
+  <div class="pad board" id="pad">
+    <button type="button" data-d="up" aria-label="Up">▲</button>
+    <button type="button" data-d="left" aria-label="Left">◀</button>
+    <button type="button" data-d="down" aria-label="Down">▼</button>
+    <button type="button" data-d="right" aria-label="Right">▶</button>
+  </div>
+</main>
+<script src="common.js"></script>
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const N = 18, SPEEDS = { slow: 170, normal: 115, fast: 75 };
+  const DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+  const cv = $('cv'), ctx = cv.getContext('2d');
+  let speed = Box.store.get('snake:speed', 'normal');
+  if (!SPEEDS[speed]) speed = 'normal';
+  let snake, dir, queue, food, score, state = 'idle', timer = null;
+
+  function best() { return Box.store.get('snake:best:' + speed, 0); }
+  function hud() { $('scoreTop').textContent = `Score ${score || 0} · Best ${best()}`; }
+
+  function size() {
+    const css = cv.getBoundingClientRect().width || 300, dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(css * dpr); cv.height = Math.round(css * dpr);
+    draw();
+  }
+  function placeFood() {
+    const free = [];
+    for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) if (!snake.some(s => s[0] === x && s[1] === y)) free.push([x, y]);
+    food = free[Box.rand(free.length)];
+  }
+  function reset() {
+    const m = N >> 1;
+    snake = [[m, m], [m - 1, m], [m - 2, m]];
+    dir = 'right'; queue = []; score = 0;
+    placeFood(); hud(); draw();
+  }
+  function turn(d) {
+    if (state === 'dead') return;
+    if (state === 'idle' || state === 'paused') start();
+    if (state !== 'run') return;
+    const last = queue.length ? queue[queue.length - 1] : dir, a = DIRS[last], b = DIRS[d];
+    if (d === last || (a[0] + b[0] === 0 && a[1] + b[1] === 0)) return;
+    if (queue.length < 3) queue.push(d);
+  }
+  function step() {
+    if (queue.length) dir = queue.shift();
+    const h = snake[0], v = DIRS[dir], nx = h[0] + v[0], ny = h[1] + v[1];
+    const eating = food && nx === food[0] && ny === food[1];
+    const body = eating ? snake : snake.slice(0, -1);
+    if (nx < 0 || ny < 0 || nx >= N || ny >= N || body.some(s => s[0] === nx && s[1] === ny)) return die();
+    snake.unshift([nx, ny]);
+    if (eating) { score++; if (snake.length === N * N) return die(true); placeFood(); } else snake.pop();
+    hud(); draw();
+  }
+  function die(full) {
+    stop(); state = 'dead';
+    const newBest = score > best();
+    if (newBest) Box.store.set('snake:best:' + speed, score);
+    hud(); draw();
+    showOver(full ? 'You filled the board!' : 'Game over', `Score ${score}` + (newBest && score ? ' · New best!' : ''), 'Play again');
+  }
+  function showOver(t, n, b) { $('overText').textContent = t; $('overNote').textContent = n; $('goBtn').textContent = b; $('over').hidden = false; }
+  function stop() { clearInterval(timer); timer = null; }
+  function start() { $('over').hidden = true; state = 'run'; stop(); timer = setInterval(step, SPEEDS[speed]); $('pauseBtn').textContent = 'Pause'; }
+  function pause() {
+    if (state !== 'run') return;
+    stop(); state = 'paused'; $('pauseBtn').textContent = 'Resume';
+    showOver('Paused', `Score ${score}`, 'Resume');
+  }
+  function toggle() { if (state === 'run') pause(); else if (state === 'paused' || state === 'idle') start(); else { reset(); start(); } }
+  window.SnakeGame = { get snake() { return snake; }, get score() { return score; }, get state() { return state; }, setFood: f => { food = f; draw(); } };
+
+  function draw() {
+    if (!snake) return;
+    const cs = getComputedStyle(document.documentElement), c = n => cs.getPropertyValue(n).trim();
+    const W = cv.width, s = W / N;
+    ctx.fillStyle = c('--card'); ctx.fillRect(0, 0, W, W);
+    ctx.fillStyle = c('--cell');
+    for (let x = 0; x < N; x++) for (let y = 0; y < N; y++) if ((x + y) % 2) ctx.fillRect(x * s, y * s, s, s);
+    if (food) {
+      ctx.fillStyle = c('--p1'); ctx.beginPath();
+      ctx.arc((food[0] + .5) * s, (food[1] + .5) * s, s * .38, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = c('--ok'); ctx.fillRect((food[0] + .48) * s, (food[1] + .05) * s, s * .12, s * .2);
+    }
+    const r = s * .25;
+    snake.forEach((p, i) => {
+      ctx.fillStyle = i === 0 ? c('--accent') : c('--ok');
+      ctx.globalAlpha = i === 0 ? 1 : Math.max(.55, 1 - i * .015);
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(p[0] * s + 1, p[1] * s + 1, s - 2, s - 2, r); else ctx.rect(p[0] * s + 1, p[1] * s + 1, s - 2, s - 2);
+      ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+    const h = snake[0], v = DIRS[dir], cx = (h[0] + .5) * s, cy = (h[1] + .5) * s;
+    ctx.fillStyle = c('--accent-ink');
+    [-1, 1].forEach(k => { ctx.beginPath(); ctx.arc(cx + v[0] * s * .15 + v[1] * k * s * .18, cy + v[1] * s * .15 + v[0] * k * s * .18, s * .09, 0, 7); ctx.fill(); });
+  }
+
+  // input
+  const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', w: 'up', s: 'down', a: 'left', d: 'right', W: 'up', S: 'down', A: 'left', D: 'right' };
+  document.addEventListener('keydown', e => {
+    if (KEYS[e.key]) { e.preventDefault(); turn(KEYS[e.key]); }
+    else if (e.key === ' ' || e.key === 'p' || e.key === 'P') { e.preventDefault(); toggle(); }
+  });
+  let t0 = null;
+  cv.addEventListener('pointerdown', e => { t0 = [e.clientX, e.clientY]; });
+  cv.addEventListener('pointermove', e => {
+    if (!t0) return;
+    const dx = e.clientX - t0[0], dy = e.clientY - t0[1];
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+    turn(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+    t0 = [e.clientX, e.clientY];
+  });
+  cv.addEventListener('pointerup', () => { t0 = null; });
+  cv.addEventListener('pointercancel', () => { t0 = null; });
+  $('pad').addEventListener('pointerdown', e => { const b = e.target.closest('[data-d]'); if (b) { e.preventDefault(); turn(b.dataset.d); } });
+  $('goBtn').onclick = () => { if (state === 'dead') reset(); start(); };
+  $('pauseBtn').onclick = () => { toggle(); $('pauseBtn').blur(); };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+  function paintSpeed() { document.querySelectorAll('[data-s]').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === speed)); }
+  document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
+    speed = b.dataset.s; Box.store.set('snake:speed', speed); paintSpeed(); b.blur();
+    stop(); state = 'idle'; reset(); showOver('Snake', 'Swipe, use arrow keys, or the buttons below.', 'Start');
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+  window.addEventListener('resize', size);
+  paintSpeed(); reset(); size();
+})();
+</script>
+</body>
+</html>

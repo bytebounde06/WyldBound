@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Word Search</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off the Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  #wrap { position: relative; width: 100%; max-width: 440px; margin: 0 auto; aspect-ratio: 1; touch-action: none;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  #grid { position: absolute; inset: 6px; display: grid; grid-template-columns: repeat(10, 1fr); grid-template-rows: repeat(10, 1fr); }
+  #grid span { display: flex; align-items: center; justify-content: center; font: 700 clamp(16px, 5.4vw, 24px)/1 system-ui, sans-serif;
+    position: relative; z-index: 2; pointer-events: none; }
+  #bands { position: absolute; inset: 6px; width: calc(100% - 12px); height: calc(100% - 12px); z-index: 1; pointer-events: none; }
+  #bands line { stroke-linecap: round; stroke-width: .78; }
+  #words { display: flex; flex-wrap: wrap; gap: 6px 8px; justify-content: center; }
+  #words span { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); font-weight: 600; font-size: 15px; }
+  #words span.found { text-decoration: line-through; color: var(--muted); }
+  #words span.found i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+  select { padding: 8px 10px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="./">← Games</a><span><span id="count">0/8</span> · <span id="timer">0:00</span></span></div>
+  <h1>Word Search</h1>
+  <div class="row">
+    <select id="theme" class="grow" aria-label="Theme"></select>
+    <span class="seg"><button type="button" data-level="normal">Normal</button><button type="button" data-level="hard">Hard</button></span>
+  </div>
+  <div class="row">
+    <span class="grow note" id="themeName"></span>
+    <button class="btn small" id="new" type="button">New puzzle</button>
+  </div>
+  <div id="wrap" class="board">
+    <svg id="bands" viewBox="0 0 10 10" preserveAspectRatio="none"></svg>
+    <div id="grid"></div>
+  </div>
+  <div id="words"></div>
+  <p class="status" id="status"></p>
+  <p class="note">Drag from the first letter of a word to the last. Words run across, down and diagonally — on Hard they can also run backwards.</p>
+</main>
+<script src="common.js"></script>
+<script>
+(() => {
+  const KEY = 'wordsearch:';
+  const THEMES = {
+    'US States': 'TEXAS OHIO IOWA UTAH MAINE IDAHO NEVADA OREGON ALASKA HAWAII KANSAS MONTANA GEORGIA FLORIDA VERMONT ARIZONA WYOMING INDIANA ALABAMA NEBRASKA MICHIGAN COLORADO KENTUCKY MARYLAND MISSOURI VIRGINIA OKLAHOMA ILLINOIS DELAWARE TENNESSEE WISCONSIN MINNESOTA LOUISIANA ARKANSAS WASHINGTON CALIFORNIA',
+    'Road Trip': 'MAP SNACKS MOTEL DINER HIGHWAY EXIT TOLL RADIO CAMERA COOLER DETOUR MILEAGE CRUISE ROUTE BILLBOARD CAMPER TRAILER PLAYLIST SUNGLASSES LUGGAGE BRIDGE TUNNEL COMPASS ODOMETER ROADSIGN FREEWAY PILLOW',
+    'National Parks': 'ZION ARCHES GLACIER ACADIA OLYMPIC DENALI SEQUOIA YOSEMITE BADLANDS BIGBEND EVERGLADES SHENANDOAH REDWOOD CONGAREE JOSHUATREE GREATBASIN SAGUARO PINNACLES VOYAGEURS KATMAI MESAVERDE HALEAKALA WINDCAVE BRYCE ISLEROYALE CRATERLAKE',
+    'Animals': 'BEAR MOOSE BISON EAGLE OTTER BEAVER RACCOON COYOTE FOX DEER ELK HAWK OWL RABBIT SQUIRREL CHIPMUNK SKUNK TURTLE LIZARD FROG SALMON WOLF PUMA BOBCAT ARMADILLO PELICAN',
+    'Food': 'PIZZA TACO BURGER PANCAKE WAFFLE BACON CHEESE PRETZEL POPCORN NACHOS DONUT BAGEL MUFFIN SANDWICH HOTDOG BROWNIE COOKIE PICKLE APPLE BANANA CHERRY NOODLES PASTA SALAD',
+    'Camping': 'TENT CAMPFIRE LANTERN HAMMOCK KAYAK CANOE TRAIL HIKING BACKPACK FLASHLIGHT SMORES FIREWOOD CABIN LAKE RIVER FOREST PINECONE STARS CANTEEN BOOTS MOUNTAIN WATERFALL SUNSET MEADOW',
+    'Weather': 'SUNNY CLOUDY RAIN SNOW STORM THUNDER LIGHTNING TORNADO RAINBOW BREEZE WIND FOG HAIL SLEET DRIZZLE HURRICANE BLIZZARD FROST HUMID DROUGHT MONSOON CLIMATE FORECAST',
+  };
+  const NAMES = Object.keys(THEMES);
+  const COLORS = ['#e8590c', '#1c7ed6', '#2f9e44', '#ae3ec9', '#f08c00', '#0c8599', '#e03131', '#5f3dc4', '#66a80f', '#c2255c'];
+  const N = 10, NWORDS = 8;
+  const gridEl = document.getElementById('grid'), bands = document.getElementById('bands'), wrap = document.getElementById('wrap');
+  const statusEl = document.getElementById('status'), timerEl = document.getElementById('timer');
+  let themeSel = Box.store.get(KEY + 'theme', 'Random'), level = Box.store.get(KEY + 'level', 'normal');
+  let G, tick = null;  // G: { letters[100], words:[{w, r, c, dr, dc, found, color}], theme, time, done }
+
+  const sel = document.getElementById('theme');
+  sel.innerHTML = ['Random', ...NAMES].map(n => `<option>${n}</option>`).join('');
+  sel.value = NAMES.includes(themeSel) ? themeSel : 'Random';
+
+  function build() {
+    const theme = sel.value === 'Random' ? NAMES[Box.rand(NAMES.length)] : sel.value;
+    const dirs = [[0, 1], [1, 0], [1, 1], [-1, 1]];
+    if (level === 'hard') dirs.push([0, -1], [-1, 0], [-1, -1], [1, -1]);
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const grid = Array(N * N).fill('');
+      const pool = Box.shuffle(THEMES[theme].split(' ').filter(w => w.length <= N));
+      const placed = [];
+      for (const w of pool) {
+        if (placed.length >= NWORDS) break;
+        for (let t = 0; t < 150; t++) {
+          const [dr, dc] = dirs[Box.rand(dirs.length)];
+          const r = Box.rand(N), c = Box.rand(N);
+          const er = r + dr * (w.length - 1), ec = c + dc * (w.length - 1);
+          if (er < 0 || er >= N || ec < 0 || ec >= N) continue;
+          let ok = true;
+          for (let k = 0; k < w.length && ok; k++) { const ch = grid[(r + dr * k) * N + c + dc * k]; if (ch && ch !== w[k]) ok = false; }
+          if (!ok) continue;
+          for (let k = 0; k < w.length; k++) grid[(r + dr * k) * N + c + dc * k] = w[k];
+          placed.push({ w, r, c, dr, dc, found: false }); break;
+        }
+      }
+      if (placed.length < NWORDS) continue;
+      const AZ = 'ABCDEFGHIJKLMNOPRSTUVWY'; // filler without rare letters
+      const letters = grid.map(ch => ch || AZ[Box.rand(AZ.length)]);
+      placed.sort((a, b) => a.w.localeCompare(b.w));
+      return { letters, words: placed, theme, time: 0, done: false, level };
+    }
+    return null;
+  }
+  function newPuzzle() {
+    G = build() || build();
+    statusEl.textContent = ''; save(); draw(); startTimer();
+  }
+  const save = () => Box.store.set(KEY + 'game', G);
+  const fmt = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  function startTimer() {
+    clearInterval(tick); timerEl.textContent = fmt(G.time);
+    tick = setInterval(() => {
+      if (G.done || document.hidden) return;
+      G.time++; timerEl.textContent = fmt(G.time); if (G.time % 5 === 0) save();
+    }, 1000);
+  }
+  const lineSVG = (r1, c1, r2, c2, color, op) =>
+    `<line x1="${c1 + .5}" y1="${r1 + .5}" x2="${c2 + .5}" y2="${r2 + .5}" style="stroke:${color};stroke-opacity:${op}"/>`;
+  let live = '';
+  function drawBands() {
+    bands.innerHTML = G.words.filter(w => w.found).map(w =>
+      lineSVG(w.r, w.c, w.r + w.dr * (w.w.length - 1), w.c + w.dc * (w.w.length - 1), w.color, .38)).join('') + live;
+  }
+  function draw() {
+    gridEl.innerHTML = G.letters.map(ch => `<span>${ch}</span>`).join('');
+    document.getElementById('words').innerHTML = G.words.map(w =>
+      `<span class="${w.found ? 'found' : ''}">${w.found ? `<i style="background:${w.color}"></i>` : ''}${w.w}</span>`).join('');
+    const n = G.words.filter(w => w.found).length;
+    document.getElementById('count').textContent = n + '/' + G.words.length;
+    document.getElementById('themeName').textContent = 'Theme: ' + G.theme + (G.level === 'hard' ? ' · Hard' : '');
+    document.querySelectorAll('[data-level]').forEach(b => b.setAttribute('aria-pressed', b.dataset.level === level));
+    drawBands();
+  }
+
+  // ----- dragging
+  let start = null, end = null;
+  function cellAt(e) {
+    const rc = gridEl.getBoundingClientRect();
+    const c = Math.floor((e.clientX - rc.left) / rc.width * N), r = Math.floor((e.clientY - rc.top) / rc.height * N);
+    return [Math.max(0, Math.min(N - 1, r)), Math.max(0, Math.min(N - 1, c))];
+  }
+  function snapEnd([r, c]) { // keep the selection on a straight line from start
+    const dr = r - start[0], dc = c - start[1];
+    const ang = Math.atan2(dr, dc), step = Math.round(ang / (Math.PI / 4));
+    const vr = Math.round(Math.sin(step * Math.PI / 4)), vc = Math.round(Math.cos(step * Math.PI / 4));
+    let len = Math.max(Math.abs(dr), Math.abs(dc));
+    while (len > 0) {
+      const er = start[0] + vr * len, ec = start[1] + vc * len;
+      if (er >= 0 && er < N && ec >= 0 && ec < N) return [er, ec];
+      len--;
+    }
+    return start.slice();
+  }
+  wrap.addEventListener('pointerdown', e => {
+    if (!G || G.done) return;
+    e.preventDefault(); wrap.setPointerCapture(e.pointerId);
+    start = cellAt(e); end = start;
+    live = lineSVG(...start, ...end, 'var(--accent)', .45); drawBands();
+  });
+  wrap.addEventListener('pointermove', e => {
+    if (!start) return;
+    end = snapEnd(cellAt(e));
+    live = lineSVG(...start, ...end, 'var(--accent)', .45); drawBands();
+  });
+  function finish() {
+    if (!start) return;
+    const s = start, en = end; start = null; live = '';
+    const hit = G.words.find(w => {
+      if (w.found) return false;
+      const wr = w.r + w.dr * (w.w.length - 1), wc = w.c + w.dc * (w.w.length - 1);
+      return (s[0] === w.r && s[1] === w.c && en[0] === wr && en[1] === wc) || (en[0] === w.r && en[1] === w.c && s[0] === wr && s[1] === wc);
+    });
+    if (hit) {
+      hit.found = true; hit.color = COLORS[G.words.filter(w => w.found).length % COLORS.length];
+      if (navigator.vibrate) navigator.vibrate(20);
+      if (G.words.every(w => w.found)) {
+        G.done = true;
+        const bk = KEY + 'best', best = Box.store.get(bk, null), rec = best == null || G.time < best;
+        if (rec) Box.store.set(bk, G.time);
+        statusEl.innerHTML = `<span class="ok">All words found in ${fmt(G.time)}!</span>` + (rec ? ' New best time.' : ' Best: ' + fmt(best));
+      }
+      save(); draw();
+    } else drawBands();
+  }
+  wrap.addEventListener('pointerup', finish);
+  wrap.addEventListener('pointercancel', () => { start = null; live = ''; drawBands(); });
+
+  document.getElementById('new').onclick = newPuzzle;
+  sel.onchange = () => { Box.store.set(KEY + 'theme', sel.value); newPuzzle(); };
+  document.querySelectorAll('[data-level]').forEach(b => b.onclick = () => {
+    level = b.dataset.level; Box.store.set(KEY + 'level', level); newPuzzle();
+  });
+
+  const saved = Box.store.get(KEY + 'game', null);
+  if (saved && saved.letters && saved.letters.length === N * N && !saved.done) { G = saved; draw(); startTimer(); }
+  else newPuzzle();
+})();
+</script>
+</body>
+</html>

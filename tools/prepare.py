@@ -48,10 +48,11 @@ open('web/sw.js', 'w').write("""// WyldBound offline cache. VERSION changes with
 const VERSION='wyldbound-%s';
 const FILES=['./','index.html','manifest.webmanifest','icon-192.png','icon-512.png','apple-touch-icon.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(VERSION).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting()));});
-self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==VERSION).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
+self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith('wyldbound-')&&k!==VERSION).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
 self.addEventListener('fetch',e=>{
   if(e.request.method!=='GET')return;
   const url=new URL(e.request.url);if(url.origin!==location.origin)return;
+  if(url.pathname.includes('/games/'))return; // ByteBound: Off the Web has its own offline cache
   // The game page: get the newest version when online (3 second limit), otherwise use the saved copy.
   if(e.request.mode==='navigate'||url.pathname.endsWith('/')||url.pathname.endsWith('index.html')){
     e.respondWith(Promise.race([fetch(e.request,{cache:'no-store'}).then(r=>{if(r.ok){const c=r.clone();caches.open(VERSION).then(k=>k.put('index.html',c));}return r;}),
@@ -60,4 +61,27 @@ self.addEventListener('fetch',e=>{
 });
 """ % ver)
 open('web/.nojekyll', 'w').write('')
+
+# ---- ByteBound: Off the Web (game hub at /games/) ----
+if os.path.isdir('hub'):
+    G = 'web/games'
+    if os.path.isdir(G): shutil.rmtree(G)
+    shutil.copytree('hub', G)
+    inj = ('<title>WyldBound</title>\n<link rel="manifest" href="manifest.webmanifest"><meta name="mobile-web-app-capable" content="yes">'
+           '<meta name="apple-mobile-web-app-title" content="Off the Web"><meta name="apple-mobile-web-app-status-bar-style" content="black">'
+           '<link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png">\n<script>window.WB_HUB="./";</script>')
+    open(G + '/wyldbound.html', 'w', encoding='utf-8').write(html.replace('<title>WyldBound</title>', inj, 1))
+    files = ['./'] + sorted(f for f in os.listdir(G) if f not in ('sw.js', 'README.md') and not f.startswith('.'))
+    hv = hashlib.sha1(b''.join(open(os.path.join(G, f), 'rb').read() for f in files if f != './')).hexdigest()[:10]
+    open(G + '/sw.js', 'w').write("""// ByteBound: Off the Web offline cache.
+const CACHE = 'off-the-web-%s';
+const FILES = %s;
+self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
+self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('off-the-web-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
+self.addEventListener('fetch', e => {
+  if (e.request.method !== 'GET') return;
+  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(hit => hit || fetch(e.request).catch(() => caches.match('./'))));
+});
+""" % (hv, json.dumps(files)))
+    print('Prepared web/games (Off the Web), version', hv)
 print('Prepared web/ and iOS files, version', ver)

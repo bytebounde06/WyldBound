@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hangman</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Off the Web">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  .fig { width: min(100%, 240px); height: auto; margin: 0 auto; display: block; }
+  .fig .base { stroke: var(--muted); }
+  .fig .man { stroke: var(--ink); }
+  .fig.lost .man { stroke: var(--bad); }
+  .fig.won .man { stroke: var(--ok); }
+  .word { display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; }
+  .word span { width: 30px; border-bottom: 3px solid var(--ink); text-align: center; font: 700 26px/1.3 system-ui, sans-serif; text-transform: uppercase; }
+  .word span.miss { color: var(--bad); }
+  .letters { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+  .letters button { height: 46px; border: 0; border-radius: 8px; background: var(--cell2); color: var(--ink);
+    font: 700 18px system-ui, sans-serif; cursor: pointer; padding: 0; touch-action: manipulation; }
+  .letters button.hit { background: var(--ok); color: #fff; }
+  .letters button.no { background: var(--cell); color: var(--muted); text-decoration: line-through; }
+  .letters button:disabled { cursor: default; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="./">← Games</a><span id="tally">Wins 0 · Losses 0</span></div>
+  <h1>Hangman</h1>
+  <div class="row">
+    <span class="seg" id="len">
+      <button type="button" data-len="any">Any</button>
+      <button type="button" data-len="short">Short</button>
+      <button type="button" data-len="long">Long</button>
+    </span>
+    <span class="note" id="left"></span>
+  </div>
+  <svg class="fig" id="fig" viewBox="0 0 200 180" fill="none" stroke-width="5" stroke-linecap="round" aria-hidden="true"></svg>
+  <div class="word" id="word" aria-live="polite"></div>
+  <p class="status" id="msg" aria-live="polite"></p>
+  <div class="letters board" id="letters"></div>
+  <div class="row"><button class="btn" id="newBtn" type="button">New word</button></div>
+</main>
+<script src="words.js"></script>
+<script src="common.js"></script>
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const ALL = WORDS.hangman.filter(w => /^[a-z]{5,9}$/.test(w));
+  const POOLS = { any: ALL, short: ALL.filter(w => w.length <= 6), long: ALL.filter(w => w.length >= 7) };
+  let stats = Box.store.get('hangman:stats', { wins: 0, losses: 0 });
+  let len = Box.store.get('hangman:len', 'any');
+  if (!POOLS[len]) len = 'any';
+  let word, guessed, wrong, over;
+
+  // Gallows drawn first, then 6 body parts, one per wrong guess.
+  const BASE = '<g class="base"><line x1="20" y1="170" x2="120" y2="170"/><line x1="50" y1="170" x2="50" y2="15"/>' +
+    '<line x1="50" y1="15" x2="140" y2="15"/><line x1="50" y1="45" x2="80" y2="15"/><line x1="140" y1="15" x2="140" y2="35"/></g>';
+  const PARTS = [
+    '<circle cx="140" cy="52" r="17"/>',
+    '<line x1="140" y1="69" x2="140" y2="118"/>',
+    '<line x1="140" y1="82" x2="116" y2="104"/>',
+    '<line x1="140" y1="82" x2="164" y2="104"/>',
+    '<line x1="140" y1="118" x2="120" y2="150"/>',
+    '<line x1="140" y1="118" x2="160" y2="150"/>',
+  ];
+  function drawFig() {
+    $('fig').innerHTML = BASE + '<g class="man">' + PARTS.slice(0, wrong).join('') + '</g>';
+    $('fig').setAttribute('class', 'fig' + (over === 'won' ? ' won' : over === 'lost' ? ' lost' : ''));
+  }
+
+  const lettersEl = $('letters');
+  for (let i = 0; i < 26; i++) {
+    const ch = String.fromCharCode(97 + i), b = document.createElement('button');
+    b.type = 'button'; b.textContent = ch.toUpperCase(); b.dataset.l = ch;
+    lettersEl.appendChild(b);
+  }
+  lettersEl.addEventListener('click', e => { const b = e.target.closest('[data-l]'); if (b) guess(b.dataset.l); });
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (/^[a-zA-Z]$/.test(e.key)) guess(e.key.toLowerCase());
+    else if (e.key === 'Enter' && over && document.activeElement === document.body) newGame();
+  });
+
+  function paintLen() { document.querySelectorAll('[data-len]').forEach(b => b.setAttribute('aria-pressed', b.dataset.len === len)); }
+  document.querySelectorAll('[data-len]').forEach(b => b.onclick = () => {
+    len = b.dataset.len; Box.store.set('hangman:len', len); paintLen(); newGame();
+  });
+
+  function newGame() {
+    const pool = POOLS[len];
+    word = pool[Box.rand(pool.length)];
+    guessed = new Set(); wrong = 0; over = null;
+    lettersEl.querySelectorAll('button').forEach(b => { b.className = ''; b.disabled = false; });
+    $('msg').textContent = ''; $('msg').className = 'status';
+    render();
+  }
+  window.Hangman = { setWord: w => { word = w; guessed = new Set(); wrong = 0; over = null; render(); }, get word() { return word; } };
+
+  function guess(ch) {
+    if (over || guessed.has(ch)) return;
+    guessed.add(ch);
+    const b = lettersEl.querySelector(`[data-l="${ch}"]`), hit = word.includes(ch);
+    b.className = hit ? 'hit' : 'no'; b.disabled = true;
+    if (!hit) wrong++;
+    if ([...word].every(c => guessed.has(c))) end('won');
+    else if (wrong >= 6) end('lost');
+    render();
+  }
+  function end(result) {
+    over = result;
+    if (result === 'won') stats.wins++; else stats.losses++;
+    Box.store.set('hangman:stats', stats);
+    lettersEl.querySelectorAll('button').forEach(b => b.disabled = true);
+    $('msg').textContent = result === 'won' ? 'You got it!' : 'Out of guesses. The word was ' + word.toUpperCase() + '.';
+    $('msg').className = 'status ' + (result === 'won' ? 'ok' : 'bad');
+  }
+  function render() {
+    $('word').innerHTML = [...word].map(c => guessed.has(c) ? `<span>${c}</span>`
+      : over === 'lost' ? `<span class="miss">${c}</span>` : '<span>&nbsp;</span>').join('');
+    $('left').textContent = over ? '' : `${6 - wrong} wrong guess${6 - wrong === 1 ? '' : 'es'} left · ${word.length} letters`;
+    $('tally').textContent = `Wins ${stats.wins} · Losses ${stats.losses}`;
+    drawFig();
+  }
+  $('newBtn').onclick = () => { newGame(); $('newBtn').blur(); };
+  paintLen();
+  newGame();
+})();
+</script>
+</body>
+</html>
