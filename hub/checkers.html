@@ -40,6 +40,7 @@
     <div class="row"><button class="btn" id="again" type="button">New game</button><button class="btn alt" id="menu" type="button">Menu</button></div>
   </section>
 </main>
+<script src="connect.js"></script>
 <script src="common.js"></script>
 <script>
 const $ = s => document.querySelector(s);
@@ -193,7 +194,7 @@ function render() {
   let st;
   if (S.winner === 'draw') st = 'Draw — 40 moves each without a capture.';
   else if (S.winner !== null) st = ses.mode === 'local' ? COLOR[S.winner] + ' wins!' : (name(S.winner).startsWith('You') ? 'You win!' : name(S.winner).split(' ')[0] + ' wins!');
-  else if (ses.mode === 'online') st = S.turn === ses.me ? (S.chain !== null ? 'Keep jumping!' : 'Your turn') : 'Waiting for the other phone…';
+  else if (ses.mode === 'online') st = S.turn === ses.me ? (S.chain !== null ? 'Keep jumping!' : 'Your turn') : (ses.kind==='msg'?'Waiting for their reply…':'Waiting for the other phone…');
   else if (ses.mode === 'ai') st = S.turn === 0 ? (S.chain !== null ? 'Keep jumping!' : 'Your turn (Red)') : 'Computer is thinking…';
   else st = COLOR[S.turn] + (S.chain !== null ? ': keep jumping!' : "'s turn");
   $('#status').textContent = st;
@@ -210,7 +211,7 @@ async function push() {
   if (sending) { again = true; return; }
   sending = true;
   try { do { again = false; await ses.send(S); } while (again); }
-  catch (e) { if (e.status === 404) gone(); else { $('#status').textContent = 'Trying to reach the box…'; setTimeout(push, 2000); } }
+  catch (e) { if (e.status === 404) gone(); else { $('#status').textContent = 'Reconnecting…'; setTimeout(push, 2000); } }
   finally { sending = false; }
 }
 function remote(st) {
@@ -219,7 +220,7 @@ function remote(st) {
   if (st.seq !== S.seq) sel = null;
   S = st; render();
 }
-function gone() { $('#status').textContent = 'The game on the box has ended. Tap Menu.'; }
+function gone() { $('#status').textContent = 'The other player left the game. Tap Menu.'; }
 
 $('#grid').addEventListener('click', e => {
   const el = e.target.closest('.sq'); if (!el || !myTurn()) return;

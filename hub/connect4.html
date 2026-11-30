@@ -36,6 +36,7 @@
     <div class="row"><button class="btn" id="again" type="button">New game</button><button class="btn alt" id="menu" type="button">Menu</button></div>
   </section>
 </main>
+<script src="connect.js"></script>
 <script src="common.js"></script>
 <script>
 const $ = s => document.querySelector(s);
@@ -142,7 +143,7 @@ function render() {
   let st;
   if (S.winner === 'draw') st = "It's a draw!";
   else if (S.winner !== null) st = name(S.winner) === 'You' ? 'You win!' : name(S.winner) + ' wins!';
-  else if (ses.mode === 'online') st = S.turn === ses.me ? 'Your turn (' + COLOR[ses.me] + ')' : 'Waiting for the other phone…';
+  else if (ses.mode === 'online') st = S.turn === ses.me ? 'Your turn (' + COLOR[ses.me] + ')' : (ses.kind==='msg'?'Waiting for their reply…':'Waiting for the other phone…');
   else if (ses.mode === 'ai') st = S.turn === 0 ? 'Your turn (Red)' : 'Computer is thinking…';
   else st = COLOR[S.turn] + "'s turn";
   $('#status').textContent = st;
@@ -165,7 +166,7 @@ async function push() {
   if (sending) { again = true; return; }
   sending = true;
   try { do { again = false; await ses.send(S); } while (again); }
-  catch (e) { if (e.status === 404) gone(); else { $('#status').textContent = 'Trying to reach the box…'; setTimeout(push, 2000); } }
+  catch (e) { if (e.status === 404) gone(); else { $('#status').textContent = 'Reconnecting…'; setTimeout(push, 2000); } }
   finally { sending = false; }
 }
 function remote(st) {
@@ -173,7 +174,7 @@ function remote(st) {
   if (st.seq < S.seq) { push(); return; }
   S = st; render();
 }
-function gone() { $('#status').textContent = 'The game on the box has ended. Tap Menu.'; }
+function gone() { $('#status').textContent = 'The other player left the game. Tap Menu.'; }
 
 $('#grid').addEventListener('click', e => {
   const cell = e.target.closest('.cell'); if (cell && myTurn()) play(+cell.dataset.c);

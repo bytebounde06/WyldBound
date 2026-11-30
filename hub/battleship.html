@@ -56,6 +56,7 @@
     </div>
   </section>
 </main>
+<script src="connect.js"></script>
 <script src="common.js"></script>
 <script>
 const $ = s => document.querySelector(s);
@@ -215,12 +216,12 @@ function render() {
   let st, info = '';
   if (setup) {
     if (!S.ready[view]) { st = 'Place your ships'; info = 'Shuffle until you like it, then tap Ready.'; }
-    else st = ses.mode === 'online' ? 'Waiting for the other phone…' : 'Ready!';
+    else st = ses.mode === 'online' ? (ses.kind==='msg'?'Waiting for their reply…':'Waiting for the other phone…') : 'Ready!';
   } else if (S.phase === 'over') {
     st = ses.mode === 'local' ? name(S.winner) + ' wins!' : S.winner === view ? 'You win! All their ships are sunk.' : name(S.winner) + ' wins!';
     info = `Score: ${name(0)}: ${S.score[0]} · ${name(1)}: ${S.score[1]}`;
   } else {
-    if (ses.mode === 'online') st = S.turn === ses.me ? 'Your turn — fire!' : 'Waiting for the other phone…';
+    if (ses.mode === 'online') st = S.turn === ses.me ? 'Your turn — fire!' : (ses.kind==='msg'?'Waiting for their reply…':'Waiting for the other phone…');
     else if (ses.mode === 'ai') st = S.turn === 0 ? 'Your turn — fire!' : 'Computer is thinking…';
     else st = lock ? 'Pass the phone…' : `Player ${S.turn + 1}'s turn — fire!`;
   }
@@ -239,7 +240,7 @@ async function push() {
   if (sending) { again = true; return; }
   sending = true;
   try { do { again = false; await ses.send(S); } while (again); }
-  catch (e) { if (e.status === 404) gone(); else { $('#status').textContent = 'Trying to reach the box…'; setTimeout(push, 2000); } }
+  catch (e) { if (e.status === 404) gone(); else { $('#status').textContent = 'Reconnecting…'; setTimeout(push, 2000); } }
   finally { sending = false; }
 }
 function remote(st) {
@@ -253,7 +254,7 @@ function remote(st) {
   }
   render();
 }
-function gone() { $('#status').textContent = 'The game on the box has ended. Tap Menu.'; }
+function gone() { $('#status').textContent = 'The other player left the game. Tap Menu.'; }
 
 $('#big').addEventListener('click', e => {
   const d = e.target.closest('.c'); if (d && myTurn()) fire(+d.dataset.i);

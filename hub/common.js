@@ -189,6 +189,23 @@
           <span class="grow">Two people, one phone</span>
           <button class="btn alt" data-local type="button">Play</button>
         </div>
+        <div class="row">
+          <span class="grow">Two phones nearby <span class="note" style="display:block">Scan a code, then play live. Same Wi-Fi or a hotspot.</span></span>
+          <button class="btn alt" data-p2p-host type="button">Start</button>
+          <button class="btn alt" data-p2p-join type="button">Join</button>
+        </div>
+        <div class="row">
+          <span class="grow">Play by message <span class="note" style="display:block">Send each move as a link, in Messages or AirDrop.</span></span>
+          <button class="btn alt" data-msg-new type="button">Start</button>
+        </div>
+        <div class="row" data-msg-cont hidden>
+          <span class="grow">Your game by message</span>
+          <button class="btn" data-msg-go type="button">Continue</button>
+        </div>
+        <div class="row">
+          <input type="text" class="grow" data-msg-link placeholder="Paste a link the other player sent" autocomplete="off" aria-label="Game link">
+          <button class="btn alt" data-msg-open type="button">Open</button>
+        </div>
         <div class="row" hidden>
           <span class="grow">Two phones on the box's Wi-Fi</span>
           <button class="btn alt" data-create type="button">Start a game</button>
@@ -218,6 +235,25 @@
       mode, level, me: null, code: null,
       send: () => Promise.resolve(), onRemote() {}, end() {},
     });
+
+    // ---- no-server two-phone play (connect.js)
+    const C = window.Connect, copts = Object.assign({ title: document.title }, opts, {
+      onStart: (session, state) => { host.hidden = true; opts.onStart(session, state); } });
+    const lobbyPanel = $('[data-lobby]');
+    const showLobby = () => { lobbyPanel.hidden = false; };
+    if (C) {
+      $('[data-p2p-host]').onclick = () => { err(''); lobbyPanel.hidden = true; C.nearby(host, copts, 'host', showLobby); };
+      $('[data-p2p-join]').onclick = () => { err(''); lobbyPanel.hidden = true; C.nearby(host, copts, 'join', showLobby); };
+      $('[data-msg-new]').onclick = () => {
+        if (C.load(opts.game) && !confirm('Start a new game by message? Your current one will be replaced.')) return;
+        C.newMessageGame(copts);
+      };
+      const cur = C.load(opts.game);
+      if (cur && cur.state) { $('[data-msg-cont]').hidden = false; $('[data-msg-go]').onclick = () => C.startMessage(copts, cur); }
+      const openIt = async t => { err(''); try { await C.openLink(copts, t); } catch (e) { err(e.message); } };
+      $('[data-msg-open]').onclick = () => openIt($('[data-msg-link]').value);
+      if (/#g=/.test(location.hash)) { const h = location.hash; history.replaceState(null, '', location.pathname); openIt(h); }
+    } else host.querySelectorAll('[data-p2p-host],[data-msg-new],[data-msg-link]').forEach(b => b.closest('.row').hidden = true);
 
     $('[data-ai]').onclick = () => { hide(); opts.onStart(offline('ai')); };
     $('[data-local]').onclick = () => { hide(); opts.onStart(offline('local')); };
