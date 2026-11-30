@@ -4730,7 +4730,7 @@ async function startMenu(){
   SFX.ok();
   let sel=0;
   while(true){
-    const items=[];if(G.flags.starter)items.push('CODEX');if(G.party.length)items.push('TEAM');items.push('BAG');if(travelTargets().length>1&&!MAP.indoor)items.push('TRAVEL');items.push(G.name.toUpperCase());if(nuzOn())items.push('MEMORIAL');items.push('SAVE','OPTIONS','EXIT');
+    const items=[];if(G.flags.starter)items.push('CODEX');if(G.party.length)items.push('TEAM');items.push('BAG');if(travelTargets().length>1&&!MAP.indoor)items.push('TRAVEL');items.push(G.name.toUpperCase());if(nuzOn())items.push('MEMORIAL');items.push('SAVE','OPTIONS');if(window.WB_HUB)items.push('GAMES');items.push('EXIT');
     const r=await choose(items,{x:W-84,y:2,w:82,start:sel});if(r<0||items[r]==='EXIT')return;sel=r;const it=items[r];
     if(it==='MEMORIAL')await memorialScreen();
     if(it==='TRADE')await tradeMenu();
@@ -4739,6 +4739,7 @@ async function startMenu(){
     else if(it==='BAG')await bagScreen('field');
     else if(it==='SAVE'){if(await saveConfirm())return;}
     else if(it==='OPTIONS')await optionsMenu();
+    else if(it==='GAMES'){if(await yesno('Save and go back to the game list?')){writeSave('manual');location.href=window.WB_HUB;await new Promise(()=>{});}}
     else if(it==='TRAVEL'){if(await travelMenu())return;}
     else await trainerCard();
   }
@@ -4984,7 +4985,7 @@ function newest(sv){if(!sv)return null;const a=sv.manual,b=sv.auto;return a&&b?(
 async function titleFlow(){
   scene='title';await fadeTo(0,20);await waitKey();
   while(true){
-    const top=await choose(['NORMAL FILES','NUZLOCKE FILES','LOAD SAVE CODE','DELETE FILES'],{x:50,y:MY+64,w:140,cancel:false});
+    const topI=['NORMAL FILES','NUZLOCKE FILES','LOAD SAVE CODE','DELETE FILES'];if(window.WB_HUB)topI.push('BACK TO GAMES');const top=await choose(topI,{x:50,y:MY+64-(window.WB_HUB?6:0),w:140,cancel:false});if(top===4){location.href=window.WB_HUB;await new Promise(()=>{});}
     if(top===3){await deleteFilesMenu();continue;}
     if(top===2){const o=await domPanel('import');if(!o)continue;const base=o.G&&o.G.nuz?NSLOTS:0;const all=[];for(let i=1;i<=NSLOTS;i++)all.push(await readSlot(base+i));
       const t=await choose(all.map((sv,i)=>`${base?'NUZLOCKE ':''}FILE ${i+1}`+(newest(sv)?' (overwrite)':'')),{x:40,y:MY+30,w:170});if(t<0)continue;SLOT=base+t+1;loadState(o);writeSave('manual');break;}
