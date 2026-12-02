@@ -43,10 +43,10 @@
     <label class="row note" style="gap:8px;flex-wrap:nowrap"><input type="checkbox" id="withstudy"> <span>Also the Life &amp; Health Insurance Study course (20 chapters, about 200 MB)</span></label>
     <div class="row">
       <button class="btn" id="allgo" type="button">Download everything</button>
-      <button class="btn" id="allsave" type="button" hidden>Save all to VLC</button>
     </div>
     <p class="status" id="allstatus"></p>
-    <p class="note">Keep this app open on Wi-Fi while it downloads. If it stops, tap the button again: it picks up where it left off. Then tap <b>Save all to VLC</b> → <b>Save to Files</b> → <b>On My iPhone</b> → <b>VLC</b> → <b>Save</b>.</p>
+    <ul class="list" id="parts"></ul>
+    <p class="note">Keep this app open on Wi-Fi while it downloads. If it stops, tap the button again: it picks up where it left off. Then save the parts one by one: <b>Save to VLC</b> → <b>Save to Files</b> → <b>On My iPhone</b> → <b>VLC</b> → <b>Save</b>. (iPhones can't hand over all the music in one go; it's too much for the share sheet.)</p>
   </section>
 
   <section class="panel">
@@ -167,39 +167,82 @@ const mput = (k, v) => mtx('readwrite', s => s.put(v, k));
 const mkeys = () => mtx('readonly', s => s.getAllKeys());
 const mclear = () => mtx('readwrite', s => s.clear());
 const wanted = () => groups.filter(g => $('withstudy').checked || !/Insurance Study/.test(g.name));
-let allFiles = null;   // File objects ready for the share sheet (backed by storage, not memory)
+const PART_MB = 45;   // what one share sheet can take without the iPhone running out of memory
+let parts = null;    // [{label, files: [File], paths: [path], size}] built from what's downloaded
+const fileFor = (f, blob) => new File([blob], f.name, { type: MIME[f.name.split('.').pop().toLowerCase()] || 'application/octet-stream' });
 
-async function prepareAll() {   // load the stored files so the Save tap can open the share sheet right away
+async function prepareAll() {   // build the save parts from the stored files, so a tap can open the share sheet at once
   const want = wanted().flatMap(g => g.files), have = new Set(await mkeys());
   const left = want.filter(f => !have.has(f.path));
-  $('allsave').hidden = true; allFiles = null;
-  if (left.length < want.length) {
-    $('allstatus').className = 'status';
-    $('allstatus').textContent = left.length ? (want.length - left.length) + ' of ' + want.length + ' downloaded. Tap Download everything to finish.' : '';
+  const doneBefore = JSON.parse(pref('music-saved-paths') || '[]');
+  parts = null; $('parts').innerHTML = '';
+  const st = $('allstatus'); st.className = 'status';
+  const stored = want.filter(f => have.has(f.path));
+  if (left.length && left.filter(f => !doneBefore.includes(f.path)).length) {
+    st.textContent = stored.length ? stored.length + ' of ' + want.length + ' downloaded. Tap Download everything to finish.' : '';
+    if (!stored.length) return;
   }
-  if (left.length || !want.length) return;
-  const files = [];
-  for (const f of want) {
-    const blob = await mget(f.path);
-    files.push(new File([blob], f.name, { type: MIME[f.name.split('.').pop().toLowerCase()] || 'application/octet-stream' }));
+  if (!stored.length) { st.textContent = ''; return; }
+  parts = []; let cur = null;
+  for (const f of stored) {
+    if (!cur || (cur.size + f.size > PART_MB * 1e6 && cur.files.length)) { cur = { files: [], paths: [], size: 0, names: [] }; parts.push(cur); }
+    cur.files.push(fileFor(f, await mget(f.path))); cur.paths.push(f.path); cur.size += f.size; cur.names.push(f.title || f.name);
   }
-  allFiles = files;
-  $('allsave').hidden = false; $('allsave').textContent = 'Save all to VLC (' + files.length + ' files)';
-  $('allstatus').className = 'status'; $('allstatus').textContent = 'All ' + files.length + ' downloaded ✓ Now tap Save all to VLC.';
+  if (!left.length || left.every(f => doneBefore.includes(f.path)))
+    st.textContent = 'Downloaded ✓ ' + parts.length + ' part' + (parts.length === 1 ? '' : 's') + ' left to save. Tap each Save to VLC.';
+  paintParts();
+}
+
+function paintParts() {
+  const ul = $('parts'); ul.innerHTML = '';
+  (parts || []).forEach((pt, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = '<div><b></b><small></small></div>';
+    li.querySelector('b').textContent = 'Part ' + (i + 1) + ' of ' + parts.length;
+    li.querySelector('small').textContent = pt.files.length + ' songs · ' + mb(pt.size) + ' · ' + pt.names[0] + ' … ' + pt.names[pt.names.length - 1];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    if (pt.done) { btn.className = 'btn alt small'; btn.textContent = 'Saved ✓'; btn.disabled = true; }
+    else { btn.className = 'btn small'; btn.textContent = 'Save to VLC'; btn.onclick = () => savePart(i); }
+    li.appendChild(btn); ul.appendChild(li);
+  });
+}
+
+async function savePart(i) {   // straight from the tap: iPhones only open the share sheet then
+  const st = $('allstatus'), pt = parts[i];
+  if (!navigator.canShare || !navigator.canShare({ files: pt.files })) {
+    st.className = 'status bad'; st.textContent = "This browser can't hand files to the share sheet. Open Off the Web from the Home Screen on the iPhone."; return;
+  }
+  try {
+    await navigator.share({ files: pt.files, title: 'Music part ' + (i + 1) });
+    pt.done = true;
+    const sp = new Set(JSON.parse(pref('music-saved-paths') || '[]')); pt.paths.forEach(p => sp.add(p));
+    setPref('music-saved-paths', JSON.stringify([...sp]));
+    for (const p of pt.paths) await mtx('readwrite', s => s.delete(p));   // VLC has its own copy now
+    const s = saved(); for (const g of groups) if (g.files.every(f => sp.has(f.path))) s[g.name] = Date.now(); setPref('music-saved', JSON.stringify(s));
+    const left = parts.filter(x => !x.done).length;
+    st.className = 'status';
+    st.textContent = left ? 'Part ' + (i + 1) + ' saved ✓ ' + left + ' to go.' : 'All saved ✓ Check VLC\'s Audio tab.';
+    paintParts(); paint();
+  } catch (e) {
+    st.className = 'status' + (e.name === 'AbortError' ? '' : ' bad');
+    st.textContent = e.name === 'AbortError' ? 'Cancelled. Part ' + (i + 1) + ' is still downloaded; tap its Save to VLC again.' : 'Could not open the share sheet: ' + e.message;
+  }
 }
 
 $('allgo').onclick = async () => {
   const k = key(), st = $('allstatus');
   if (!/^(github_pat_|ghp_)\w+$/.test(k)) { $('keypanel').hidden = false; st.className = 'status bad'; st.textContent = 'Paste the key first. It starts with github_pat_.'; return; }
   const want = wanted().flatMap(g => g.files), total = want.reduce((a, f) => a + f.size, 0);
-  $('allgo').disabled = true; $('allsave').hidden = true; st.className = 'status';
+  $('allgo').disabled = true; st.className = 'status';
   try {
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-    const have = new Set(await mkeys());
+    const have = new Set(await mkeys()), savedPaths = new Set(JSON.parse(pref('music-saved-paths') || '[]'));
     let done = want.filter(f => have.has(f.path)).reduce((a, f) => a + f.size, 0), n = 0;
     for (const f of want) {
       n++;
       if (have.has(f.path)) continue;
+      if (savedPaths.has(f.path)) continue;   // already in VLC
       st.textContent = 'Downloading ' + n + ' of ' + want.length + ' (' + Math.floor(done / total * 100) + '%): ' + (f.title || f.name);
       const buf = await (await gh(f.path, k)).arrayBuffer();
       if (buf.byteLength !== f.size || (crypto.subtle && hex(await crypto.subtle.digest('SHA-256', buf)) !== f.sha256))
@@ -214,24 +257,6 @@ $('allgo').onclick = async () => {
   $('allgo').disabled = false;
 };
 
-$('allsave').onclick = async () => {   // straight from the tap: iPhones only open the share sheet then
-  const st = $('allstatus');
-  if (!allFiles) return;
-  if (!navigator.canShare || !navigator.canShare({ files: allFiles })) {
-    st.className = 'status bad'; st.textContent = "This browser can't hand files to the share sheet. Open Off the Web from the Home Screen on the iPhone."; return;
-  }
-  try {
-    await navigator.share({ files: allFiles, title: 'Music' });
-    const s = saved(); for (const g of wanted()) s[g.name] = Date.now(); setPref('music-saved', JSON.stringify(s));
-    allFiles = null; $('allsave').hidden = true;
-    await mclear();   // VLC has its own copy now; free the space here
-    st.className = 'status'; st.textContent = 'Saved ✓ Check VLC\'s Audio tab. If the songs are not there, download again and pick On My iPhone → VLC this time.';
-    paint();
-  } catch (e) {
-    st.className = 'status' + (e.name === 'AbortError' ? '' : ' bad');
-    st.textContent = e.name === 'AbortError' ? 'Cancelled. The songs are still downloaded; tap Save all to VLC again.' : 'Could not open the share sheet: ' + e.message;
-  }
-};
 $('withstudy').onchange = () => { setPref('music-study', $('withstudy').checked ? '1' : null); prepareAll(); };
 $('withstudy').checked = pref('music-study') === '1';
 
