@@ -38,6 +38,17 @@
     <p class="note">Already typed it in Retro games? Then it's saved and this box stays hidden. The key stays on this phone.</p>
   </section>
 
+  <section class="panel" id="allpanel" hidden>
+    <h2>Everything at once</h2>
+    <label class="row note" style="gap:8px;flex-wrap:nowrap"><input type="checkbox" id="withstudy"> <span>Also the Life &amp; Health Insurance Study course (20 chapters, about 200 MB)</span></label>
+    <div class="row">
+      <button class="btn" id="allgo" type="button">Download everything</button>
+      <button class="btn" id="allsave" type="button" hidden>Save all to VLC</button>
+    </div>
+    <p class="status" id="allstatus"></p>
+    <p class="note">Keep this app open on Wi-Fi while it downloads. If it stops, tap the button again: it picks up where it left off. Then tap <b>Save all to VLC</b> → <b>Save to Files</b> → <b>On My iPhone</b> → <b>VLC</b> → <b>Save</b>.</p>
+  </section>
+
   <section class="panel">
     <div class="row"><h2 class="grow">Batches</h2><button class="btn alt small" id="load" type="button">Refresh list</button></div>
     <p class="status" id="status"></p>
@@ -133,6 +144,97 @@ async function saveGroup(i) {
   paint();
 }
 
+// ---- everything at once: files are kept in this phone's storage (not memory) until they're saved to VLC
+let mdb = null;
+function musicDB() {
+  return mdb || (mdb = new Promise((res, rej) => {
+    const r = indexedDB.open('otw-music', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('files');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => { mdb = null; rej(r.error); };
+  }));
+}
+async function mtx(mode, fn) {
+  const d = await musicDB();
+  return new Promise((res, rej) => {
+    const t = d.transaction('files', mode), req = fn(t.objectStore('files'));
+    t.oncomplete = () => res(req && req.result);
+    t.onerror = t.onabort = () => rej(t.error || new Error('This phone is out of storage space.'));
+  });
+}
+const mget = k => mtx('readonly', s => s.get(k));
+const mput = (k, v) => mtx('readwrite', s => s.put(v, k));
+const mkeys = () => mtx('readonly', s => s.getAllKeys());
+const mclear = () => mtx('readwrite', s => s.clear());
+const wanted = () => groups.filter(g => $('withstudy').checked || !/Insurance Study/.test(g.name));
+let allFiles = null;   // File objects ready for the share sheet (backed by storage, not memory)
+
+async function prepareAll() {   // load the stored files so the Save tap can open the share sheet right away
+  const want = wanted().flatMap(g => g.files), have = new Set(await mkeys());
+  const left = want.filter(f => !have.has(f.path));
+  $('allsave').hidden = true; allFiles = null;
+  if (left.length < want.length) {
+    $('allstatus').className = 'status';
+    $('allstatus').textContent = left.length ? (want.length - left.length) + ' of ' + want.length + ' downloaded. Tap Download everything to finish.' : '';
+  }
+  if (left.length || !want.length) return;
+  const files = [];
+  for (const f of want) {
+    const blob = await mget(f.path);
+    files.push(new File([blob], f.name, { type: MIME[f.name.split('.').pop().toLowerCase()] || 'application/octet-stream' }));
+  }
+  allFiles = files;
+  $('allsave').hidden = false; $('allsave').textContent = 'Save all to VLC (' + files.length + ' files)';
+  $('allstatus').className = 'status'; $('allstatus').textContent = 'All ' + files.length + ' downloaded ✓ Now tap Save all to VLC.';
+}
+
+$('allgo').onclick = async () => {
+  const k = key(), st = $('allstatus');
+  if (!/^(github_pat_|ghp_)\w+$/.test(k)) { $('keypanel').hidden = false; st.className = 'status bad'; st.textContent = 'Paste the key first. It starts with github_pat_.'; return; }
+  const want = wanted().flatMap(g => g.files), total = want.reduce((a, f) => a + f.size, 0);
+  $('allgo').disabled = true; $('allsave').hidden = true; st.className = 'status';
+  try {
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    const have = new Set(await mkeys());
+    let done = want.filter(f => have.has(f.path)).reduce((a, f) => a + f.size, 0), n = 0;
+    for (const f of want) {
+      n++;
+      if (have.has(f.path)) continue;
+      st.textContent = 'Downloading ' + n + ' of ' + want.length + ' (' + Math.floor(done / total * 100) + '%): ' + (f.title || f.name);
+      const buf = await (await gh(f.path, k)).arrayBuffer();
+      if (buf.byteLength !== f.size || (crypto.subtle && hex(await crypto.subtle.digest('SHA-256', buf)) !== f.sha256))
+        throw new Error(f.name + " didn't download correctly. Tap Download everything to retry; finished songs are kept.");
+      try { await mput(f.path, new Blob([buf])); }
+      catch (e) { throw new Error('The phone is out of storage space (it needs about ' + mb(total) + ' free). Free some up and tap the button again.'); }
+      done += f.size;
+    }
+    setPref('gh-key', k); $('keypanel').hidden = true;
+    await prepareAll();
+  } catch (e) { st.className = 'status bad'; st.textContent = e.message; }
+  $('allgo').disabled = false;
+};
+
+$('allsave').onclick = async () => {   // straight from the tap: iPhones only open the share sheet then
+  const st = $('allstatus');
+  if (!allFiles) return;
+  if (!navigator.canShare || !navigator.canShare({ files: allFiles })) {
+    st.className = 'status bad'; st.textContent = "This browser can't hand files to the share sheet. Open Off the Web from the Home Screen on the iPhone."; return;
+  }
+  try {
+    await navigator.share({ files: allFiles, title: 'Music' });
+    const s = saved(); for (const g of wanted()) s[g.name] = Date.now(); setPref('music-saved', JSON.stringify(s));
+    allFiles = null; $('allsave').hidden = true;
+    await mclear();   // VLC has its own copy now; free the space here
+    st.className = 'status'; st.textContent = 'Saved ✓ Check VLC\'s Audio tab. If the songs are not there, download again and pick On My iPhone → VLC this time.';
+    paint();
+  } catch (e) {
+    st.className = 'status' + (e.name === 'AbortError' ? '' : ' bad');
+    st.textContent = e.name === 'AbortError' ? 'Cancelled. The songs are still downloaded; tap Save all to VLC again.' : 'Could not open the share sheet: ' + e.message;
+  }
+};
+$('withstudy').onchange = () => { setPref('music-study', $('withstudy').checked ? '1' : null); prepareAll(); };
+$('withstudy').checked = pref('music-study') === '1';
+
 async function load() {
   const k = key();
   $('keypanel').hidden = !!pref('gh-key');
@@ -142,6 +244,8 @@ async function load() {
     groups = (await (await gh('music.json', k)).json()).groups || [];
     setPref('gh-key', k); $('keypanel').hidden = true;
     status(''); paint();
+    $('allpanel').hidden = false;
+    prepareAll().catch(() => {});
   } catch (e) { status(e.message, true); }
 }
 $('load').onclick = load;
