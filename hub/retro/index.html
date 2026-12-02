@@ -65,6 +65,23 @@
       <div class="row"><button class="btn" id="emuget" type="button" hidden>Save the emulator for offline</button></div>
     </section>
 
+    <section class="panel" id="dl">
+      <h2>Download my games</h2>
+      <p class="note" id="dlnote">Gets your games from your private <b>retro-games</b> repository on GitHub. Use Wi-Fi: it's about 230 MB the first time. Games already on this phone are skipped.</p>
+      <div id="dlkeyrow">
+        <input type="password" id="dlkey" placeholder="Paste your read-only key (github_pat_…)" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Read-only key" style="width:100%">
+        <p class="note">The key stays on this phone. It can only read that one repository.</p>
+      </div>
+      <div class="row">
+        <button class="btn" id="dlgo" type="button">Download my games</button>
+        <button class="btn alt small" id="dlforget" type="button" hidden>Forget key</button>
+      </div>
+      <p class="status" id="dlstatus"></p>
+      <details><summary class="note">Repository</summary>
+        <input type="text" id="dlrepo" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Repository" style="width:100%;margin-top:6px">
+      </details>
+    </section>
+
     <section class="panel">
       <div class="row"><h2 class="grow">Your games</h2><button class="btn alt small" id="romedit" type="button" hidden>Edit</button></div>
       <ul class="list" id="roms"><li><span class="note">Looking…</span></li></ul>
@@ -158,7 +175,7 @@ async function emuStatus() {
   const left = await emuMissing();
   $('emuget').hidden = !left.length;
   $('emustate').textContent = !left.length ? 'Saved for offline ✓ Games play with no signal.'
-    : navigator.onLine ? 'Not saved for offline yet. Tap the button once while you have internet (about 10 MB).'
+    : navigator.onLine ? 'Not saved for offline yet. Tap the button once while you have internet (about 5 MB).'
     : 'Not saved for offline yet. Connect to the internet once, then tap the button.';
   return left.length;
 }
@@ -481,6 +498,70 @@ $('emuget').onclick = async () => {
   if (await emuStatus()) $('emustate').textContent = bad + " file(s) didn't download. Check the internet connection and tap the button again.";
 };
 addEventListener('online', emuStatus);
+
+// ---- Download my games: from the private retro-games repository, with a read-only key kept on this phone
+const DL_REPO = 'bytebounde06/retro-games';
+const dlKey = () => pref('gh-key') || '';
+function dlPaint() {
+  $('dlrepo').value = pref('gh-repo') || DL_REPO;
+  $('dlkeyrow').hidden = !!dlKey();
+  $('dlforget').hidden = !dlKey();
+}
+$('dlforget').onclick = () => { setPref('gh-key', null); $('dlstatus').textContent = ''; dlPaint(); };
+$('dlrepo').onchange = () => { const v = $('dlrepo').value.trim(); setPref('gh-repo', v && v !== DL_REPO ? v : null); };
+async function gh(path, key, repo) {
+  let r;
+  try {
+    r = await fetch('https://api.github.com/repos/' + repo + '/contents/' + path.split('/').map(encodeURIComponent).join('/'), {
+      headers: { Authorization: 'Bearer ' + key, Accept: 'application/vnd.github.raw', 'X-GitHub-Api-Version': '2022-11-28' },
+      cache: 'no-store',
+    });
+  } catch (e) { throw new Error('No internet connection. Connect to Wi-Fi and try again.'); }
+  if (r.status === 401) throw new Error('GitHub refused the key. Check that you pasted all of it, or make a new one. (If a saved key stopped working, tap Forget key first.)');
+  if (r.status === 403 || r.status === 404) throw new Error("The key can't read " + repo + '. When making the key, pick that repository and Contents: Read-only.');
+  if (!r.ok) throw new Error('GitHub answered ' + r.status + '. Try again in a minute.');
+  return r;
+}
+const hex = buf => Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+$('dlgo').onclick = async () => {
+  const st = $('dlstatus'), go = $('dlgo');
+  const key = dlKey() || $('dlkey').value.trim();
+  const repo = pref('gh-repo') || DL_REPO;
+  st.className = 'status';
+  if (!/^(github_pat_|ghp_)\w+$/.test(key)) { st.className = 'status bad'; st.textContent = 'Paste the key first. It starts with github_pat_.'; return; }
+  go.disabled = true; st.textContent = 'Checking your games…';
+  try {
+    const list = (await (await gh('games.json', key, repo)).json()).games || [];
+    setPref('gh-key', key); $('dlkey').value = ''; dlPaint();
+    const have = new Map((await Box.roms.list()).map(g => [g.name, g.size]));
+    const todo = list.filter(g => have.get(g.name) !== g.size);
+    let n = 0;
+    for (const g of todo) {
+      n++;
+      const label = n + ' of ' + todo.length + ': ' + pretty(g.name) + ' (' + size(g.size) + ')';
+      const blobs = [];
+      for (const [i, part] of g.parts.entries()) {
+        st.textContent = 'Downloading ' + label + (g.parts.length > 1 ? ', part ' + (i + 1) + ' of ' + g.parts.length : '') + '…';
+        blobs.push(await (await gh('roms/' + part, key, repo)).blob());
+      }
+      const blob = new Blob(blobs);
+      if (blob.size !== g.size) throw new Error(pretty(g.name) + " didn't download completely. Tap the button again to retry.");
+      if (g.sha256 && g.size <= 32 * 1024 * 1024 && crypto.subtle) {
+        if (hex(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())) !== g.sha256) throw new Error(pretty(g.name) + ' came through damaged. Tap the button again to retry.');
+      }
+      st.textContent = 'Saving ' + label + '…';
+      try { await Box.roms.put(g.name, blob); }
+      catch (e) { throw new Error('The phone is out of storage space. Free some up and tap the button again.'); }
+      await listGames();
+    }
+    st.textContent = todo.length ? 'Done ✓ ' + todo.length + ' game' + (todo.length === 1 ? '' : 's') + ' downloaded.' : 'All ' + list.length + ' games are already on this phone ✓';
+  } catch (e) {
+    st.className = 'status bad'; st.textContent = e.message;
+  }
+  go.disabled = false;
+  listGames();
+};
+dlPaint();
 
 (async function init() {
   $('safe').checked = safeMode();

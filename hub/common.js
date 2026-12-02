@@ -144,6 +144,7 @@
       const buf = await file.arrayBuffer();
       await idb.put('roms', file.name, { size: buf.byteLength, added: Date.now(), data: new Blob([buf]) });
     },
+    put: (name, blob) => idb.put('roms', name, { size: blob.size, added: Date.now(), data: blob }),
     remove: name => idb.del('roms', name),
   };
 
