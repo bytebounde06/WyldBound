@@ -14,3 +14,6 @@ Updating: replace the files and push; phones pick up the new version the next ti
 ## Retro games
 - The emulator is EmulatorJS 4.2.3 (GPL-3.0), loaded from `cdn.emulatorjs.org` and kept in the offline cache. On each phone, open Retro games once with internet and tap **Save the emulator for offline**.
 - Game files come from the separate **private** repository `retro-games`: Retro games → **Download my games**, with a read-only key typed once per phone. **Add games** (from the Files app) also works. No game files are in this repository.
+
+## Music for VLC
+- `music.html` downloads songs from the private `retro-games` repository (`music.json` lists the batches) with the same read-only key, then hands each batch to the share sheet: Save to Files → On My iPhone → VLC.

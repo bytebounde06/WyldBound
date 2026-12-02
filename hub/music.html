@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Music</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  .list { list-style: none; margin: 0; padding: 0; display: grid; }
+  .list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .list li > div { display: grid; min-width: 0; }
+  .list b { font-weight: 600; }
+  .list small { color: var(--muted); }
+  .done { color: var(--ok); }
+  ol.steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 14.5px; }
+</style>
+</head>
+<body data-no-chip>
+<main>
+  <div class="top"><a href="./">← Games</a><span class="note" id="count"></span></div>
+  <h1>Music for VLC</h1>
+
+  <section class="panel">
+    <h2>How it works</h2>
+    <ol class="steps">
+      <li>Tap <b>Download</b> on a batch (use Wi-Fi).</li>
+      <li>Tap <b>Save to VLC</b>, then in the share sheet pick <b>Save to Files</b> → <b>On My iPhone</b> → <b>VLC</b> → <b>Save</b>.</li>
+      <li>Open VLC: the songs are in its <b>Audio</b> tab and on CarPlay. Do the next batch.</li>
+    </ol>
+    <p class="note">The songs come from your private <b>retro-games</b> repository, with the same read-only key as Download my games. Each batch is checked after downloading.</p>
+  </section>
+
+  <section class="panel" id="keypanel" hidden>
+    <h2>Read-only key</h2>
+    <input type="password" id="key" placeholder="Paste your read-only key (github_pat_…)" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Read-only key">
+    <p class="note">Already typed it in Retro games? Then it's saved and this box stays hidden. The key stays on this phone.</p>
+  </section>
+
+  <section class="panel">
+    <div class="row"><h2 class="grow">Batches</h2><button class="btn alt small" id="load" type="button">Refresh list</button></div>
+    <p class="status" id="status"></p>
+    <ul class="list" id="groups"><li><span class="note">Loading the list…</span></li></ul>
+  </section>
+</main>
+<script src="common.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const PREFIX = 'box-games:';
+const pref = k => { try { return localStorage.getItem(PREFIX + k); } catch (e) { return null; } };
+const setPref = (k, v) => { try { v == null ? localStorage.removeItem(PREFIX + k) : localStorage.setItem(PREFIX + k, v); } catch (e) {} };
+const REPO = () => pref('gh-repo') || 'bytebounde06/retro-games';
+const key = () => pref('gh-key') || $('key').value.trim();
+const mb = b => (b / 1e6).toFixed(0) + ' MB';
+const hex = buf => Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+const MIME = { m4a: 'audio/mp4', mp3: 'audio/mpeg' };
+let groups = [], ready = {};   // ready[i] = [File, …] downloaded and waiting to be saved
+const saved = () => { try { return JSON.parse(pref('music-saved') || '{}'); } catch (e) { return {}; } };
+
+function status(msg, bad) { $('status').textContent = msg || ''; $('status').className = 'status' + (bad ? ' bad' : ''); }
+
+async function gh(path, k) {
+  let r;
+  try {
+    r = await fetch('https://api.github.com/repos/' + REPO() + '/contents/' + path.split('/').map(encodeURIComponent).join('/'), {
+      headers: { Authorization: 'Bearer ' + k, Accept: 'application/vnd.github.raw', 'X-GitHub-Api-Version': '2022-11-28' }, cache: 'no-store' });
+  } catch (e) { throw new Error('No internet connection. Connect to Wi-Fi and try again.'); }
+  if (r.status === 401) throw new Error('GitHub refused the key. Check that you pasted all of it, or make a new one.');
+  if (r.status === 403 || r.status === 404) throw new Error("The key can't read " + REPO() + '. It needs that repository with Contents: Read-only.');
+  if (!r.ok) throw new Error('GitHub answered ' + r.status + '. Try again in a minute.');
+  return r;
+}
+
+function paint() {
+  const ul = $('groups'), s = saved();
+  ul.innerHTML = '';
+  groups.forEach((g, i) => {
+    const li = document.createElement('li');
+    const total = g.files.reduce((a, f) => a + f.size, 0);
+    li.innerHTML = '<div><b></b><small></small></div>';
+    li.querySelector('b').textContent = g.name;
+    li.querySelector('small').innerHTML = g.files.length + ' files · ' + mb(total) + (s[g.name] ? ' · <span class="done">saved ✓</span>' : '');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    if (ready[i]) {
+      btn.className = 'btn small'; btn.textContent = 'Save to VLC';
+      btn.onclick = () => saveGroup(i);   // must run straight from the tap: iPhones only open the share sheet then
+    } else {
+      btn.className = 'btn ' + (s[g.name] ? 'alt ' : '') + 'small'; btn.textContent = s[g.name] ? 'Again' : 'Download';
+      btn.onclick = () => download(i, btn);
+    }
+    li.appendChild(btn);
+    ul.appendChild(li);
+  });
+  $('count').textContent = Object.keys(s).length + ' of ' + groups.length + ' saved';
+}
+
+async function download(i, btn) {
+  const k = key(), g = groups[i];
+  if (!/^(github_pat_|ghp_)\w+$/.test(k)) { $('keypanel').hidden = false; return status('Paste the key first. It starts with github_pat_.', true); }
+  if (Object.keys(ready).length) ready = {};   // keep only one batch in memory
+  document.querySelectorAll('#groups button').forEach(b => { b.disabled = true; });
+  try {
+    const files = [];
+    for (const [n, f] of g.files.entries()) {
+      status('Downloading ' + g.name + ': ' + (n + 1) + ' of ' + g.files.length + '…');
+      const buf = await (await gh(f.path, k)).arrayBuffer();
+      if (buf.byteLength !== f.size || (crypto.subtle && hex(await crypto.subtle.digest('SHA-256', buf)) !== f.sha256))
+        throw new Error(f.name + " didn't download correctly. Tap Download again.");
+      files.push(new File([buf], f.name, { type: MIME[f.name.split('.').pop().toLowerCase()] || 'application/octet-stream' }));
+    }
+    setPref('gh-key', k); $('keypanel').hidden = true;
+    ready[i] = files;
+    status('Ready ✓ Now tap Save to VLC.');
+  } catch (e) { status(e.message, true); }
+  paint();
+}
+
+async function saveGroup(i) {
+  const files = ready[i], g = groups[i];
+  if (!navigator.canShare || !navigator.canShare({ files })) {
+    return status("This browser can't hand files to the share sheet. Open Off the Web from the Home Screen on the iPhone.", true);
+  }
+  try {
+    await navigator.share({ files, title: g.name });
+    const s = saved(); s[g.name] = Date.now(); setPref('music-saved', JSON.stringify(s));
+    delete ready[i];
+    status('Saved ✓ ' + g.name + '. Check that you picked On My iPhone → VLC.');
+  } catch (e) {
+    status(e.name === 'AbortError' ? 'Cancelled. Tap Save to VLC to try again.' : 'Could not open the share sheet: ' + e.message, e.name !== 'AbortError');
+  }
+  paint();
+}
+
+async function load() {
+  const k = key();
+  $('keypanel').hidden = !!pref('gh-key');
+  if (!k) { $('groups').innerHTML = '<li><span class="note">Paste your key above, then tap Refresh list.</span></li>'; return; }
+  status('Loading the list…');
+  try {
+    groups = (await (await gh('music.json', k)).json()).groups || [];
+    setPref('gh-key', k); $('keypanel').hidden = true;
+    status(''); paint();
+  } catch (e) { status(e.message, true); }
+}
+$('load').onclick = load;
+$('key').onchange = load;
+load();
+</script>
+</body>
+</html>
