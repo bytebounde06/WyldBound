@@ -9,3 +9,5 @@ qrcode-generator 2.0.4 - QR code creation
   MIT License - https://github.com/kazuhikoarase/qrcode-generator
 
 Pixelify Sans font - see OFL-PixelifySans.txt
+
+Retro games (hub/retro): EmulatorJS 4.2.3, GPL-3.0, https://github.com/EmulatorJS/EmulatorJS. Not included in this repository; loaded from cdn.emulatorjs.org at run time.

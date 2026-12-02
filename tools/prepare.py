@@ -71,15 +71,35 @@ if os.path.isdir('hub'):
            '<meta name="apple-mobile-web-app-title" content="Off the Web"><meta name="apple-mobile-web-app-status-bar-style" content="black">'
            '<link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png">\n<script>window.WB_HUB="./";</script>')
     open(G + '/wyldbound.html', 'w', encoding='utf-8').write(html.replace('<title>WyldBound</title>', inj, 1))
-    files = ['./'] + sorted(f for f in os.listdir(G) if f not in ('sw.js', 'README.md') and not f.startswith('.'))
-    hv = hashlib.sha1(b''.join(open(os.path.join(G, f), 'rb').read() for f in files if f != './')).hexdigest()[:10]
+    files = []
+    for dp, dns, fns in os.walk(G):
+        dns[:] = sorted(d for d in dns if not d.startswith('.'))
+        for f in sorted(fns):
+            rel = os.path.relpath(os.path.join(dp, f), G).replace(os.sep, '/')
+            if rel in ('sw.js', 'README.md') or f.startswith('.'): continue
+            files.append(rel)
+    hv = hashlib.sha1(b''.join(rel.encode() + open(os.path.join(G, rel), 'rb').read() for rel in files)).hexdigest()[:10]
+    files = ['./', 'retro/'] + files if os.path.isdir(G + '/retro') else ['./'] + files
     open(G + '/sw.js', 'w').write("""// ByteBound: Off the Web offline cache.
 const CACHE = 'off-the-web-%s';
 const FILES = %s;
+// The retro emulator (EmulatorJS) comes from its makers' server and is kept here once used or saved.
+// Its cache is separate so app updates don't throw it away.
+const EMU_CACHE = 'otw-emulator-4.2.3', EMU_PREFIX = 'https://cdn.emulatorjs.org/4.2.3/';
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('off-the-web-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
+  const url = e.request.url;
+  if (url.startsWith('https://cdn.emulatorjs.org/')) {
+    if (!url.startsWith(EMU_PREFIX)) return;   // e.g. the emulator's "is there a newer version" check
+    e.respondWith(caches.open(EMU_CACHE).then(c => c.match(url, { ignoreSearch: true }).then(hit => hit || fetch(e.request).then(r => {
+      if (r.ok && r.type !== 'opaque') c.put(url.split('?')[0], r.clone());
+      return r;
+    }))));
+    return;
+  }
+  if (new URL(url).origin !== location.origin) return;
   e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(hit => hit || fetch(e.request).catch(() => caches.match('./'))));
 });
 """ % (hv, json.dumps(files)))

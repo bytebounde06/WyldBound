@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>Retro Games</title>
+<link rel="stylesheet" href="../common.css">
+<style>
+  .list { list-style: none; margin: 0; padding: 0; display: grid; }
+  .list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .list li > div { display: grid; min-width: 0; }
+  .list b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list small { color: var(--muted); }
+  input[type=file] { display: none; }
+  /* Playing: the game takes the whole screen. Upright, the picture sits at the top and the
+     touch controls get the space under it; sideways, the controls sit either side of it. */
+  body.playing { overflow: hidden; background: #000; }
+  #stage { position: fixed; inset: 0; z-index: 10; background: #000; display: flex; flex-direction: column;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; color: #e8e8e8; min-height: 44px; }
+  .bar b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+  .bar .btn.alt { color: #f0f0f0; border-color: #4a4a4a; background: rgba(0,0,0,.55); }
+  .bar .status { font-size: 13px; font-weight: 500; min-height: 0; color: #9fd8b8; white-space: nowrap; }
+  .bar .status.bad { color: #f2867d; }
+  #game { flex: 1; min-height: 0; width: 100%; background: #000; overflow: hidden; }
+  body.sys-gb #game .b_l, body.sys-gb #game .b_r { display: none; }   /* Game Boy has no shoulder buttons */
+  #game .ejs_canvas_parent { height: var(--gh, 100%); margin-top: var(--gt, 0px); }
+  #problem { color: #f2f2f2; padding: 18px; max-width: 640px; margin: 10vh auto 0; font-size: 15.5px; line-height: 1.5; }
+  #problem code { background: #222; padding: 2px 6px; border-radius: 6px; user-select: all; }
+  #problem pre { white-space: pre-wrap; background: #1a1a1a; border: 1px solid #333; border-radius: 8px; padding: 10px; font-size: 13px; color: #f2a59e; }
+  #tip { position: absolute; left: 50%; top: calc(env(safe-area-inset-top) + 54px); transform: translateX(-50%); z-index: 20;
+    width: min(92vw, 420px); background: #222; color: #f2f2f2; border: 1px solid #444; border-radius: 12px; padding: 10px 14px;
+    font-size: 14.5px; line-height: 1.4; box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+  @media (orientation: landscape) and (max-height: 600px) {
+    .bar { position: absolute; top: env(safe-area-inset-top); left: env(safe-area-inset-left); z-index: 5; padding: 6px; min-height: 0; }
+    .bar b, .bar #rotate { display: none; }
+    #tip { top: calc(env(safe-area-inset-top) + 10px); }
+    /* Sideways on a phone: d-pad and Select on the left, A/B and Start on the right, all beside the picture. */
+    #game .ejs_virtualGamepad_parent { bottom: 10px; }
+    #game .ejs_virtualGamepad_bottom { left: 10px; margin-left: 0; width: calc(100% - 20px); }
+    #game .ejs_virtualGamepad_bottom .b_start, #game .ejs_virtualGamepad_bottom .b_run,
+    #game .ejs_virtualGamepad_bottom .b_option, #game .ejs_virtualGamepad_bottom .b_pause { left: auto !important; right: 0; }
+    #game .b_speed_fast, #game .b_speed_slow, #game .b_speed_rewind { display: none; }
+  }
+  .saved { color: var(--ok); }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="../">← Games</a><span class="note" id="sys"></span></div>
+  <h1>Retro games</h1>
+
+  <div id="pick">
+    <section class="panel" id="crashed" hidden>
+      <h2>The game closed by itself</h2>
+      <p class="note" id="crashmsg"></p>
+    </section>
+
+    <section class="panel" id="emu">
+      <h2>Emulator</h2>
+      <p class="note" id="emustate">Checking…</p>
+      <div class="row"><button class="btn" id="emuget" type="button" hidden>Save the emulator for offline</button></div>
+    </section>
+
+    <section class="panel">
+      <div class="row"><h2 class="grow">Your games</h2><button class="btn alt small" id="romedit" type="button" hidden>Edit</button></div>
+      <ul class="list" id="roms"><li><span class="note">Looking…</span></li></ul>
+      <div class="row">
+        <label class="btn" for="file">Add games</label>
+        <input type="file" id="file" multiple>
+        <span class="status" id="addstatus"></span>
+      </div>
+      <p class="note">Pick game files from the Files app. They're copied into this app, so they keep working with no signal. Keep the same file names as before, so your old saves match up.</p>
+    </section>
+
+    <section class="panel" id="ask" hidden>
+      <h2>Which system is this game for?</h2>
+      <p class="note" id="askname"></p>
+      <div class="row">
+        <select id="asksys" class="grow" aria-label="System">
+          <option value="gba">Game Boy Advance</option>
+          <option value="gb">Game Boy / Game Boy Color</option>
+          <option value="nes">NES</option>
+          <option value="snes">SNES</option>
+          <option value="segaMD">Genesis / Mega Drive</option>
+          <option value="segaMS">Master System</option>
+          <option value="segaGG">Game Gear</option>
+          <option value="n64">Nintendo 64</option>
+          <option value="nds">Nintendo DS</option>
+        </select>
+        <button class="btn" id="askgo" type="button">Play</button>
+      </div>
+      <p class="note">Tip: rename the file to end in the system's usual ending (.gba, .gb, .gbc, .nes, .sfc, .md, .n64, .nds) and this page will know next time.</p>
+    </section>
+
+    <section class="panel">
+      <h2>About game files</h2>
+      <p class="note">No games come with this app. Use game files you've copied from cartridges you own, or free homebrew games that their makers share. Works with Game Boy, Game Boy Color and Advance, NES, SNES, Genesis/Mega Drive, Master System, Game Gear, and (slower) N64 and DS.</p>
+      <p class="note" id="savenote"></p>
+      <label class="row note" style="gap:8px"><input type="checkbox" id="safe"> <span>Safe mode: a lighter version of the emulator that uses less of the phone's memory. On by default for iPhone and iPad; turn it on if games close by themselves.</span></label>
+      <label class="row note" style="gap:8px"><input type="checkbox" id="autosave"> <span>Save automatically every 30 seconds. If games close by themselves, try turning this off: the game then saves only when you tap ← List.</span></label>
+    </section>
+  </div>
+
+  <div id="stage" hidden>
+    <div class="bar">
+      <button class="btn alt small" id="quit" type="button">← List</button>
+      <b id="title"></b>
+      <span class="status" id="savestatus"></span>
+      <button class="btn alt small" id="rotate" type="button">Turn sideways</button>
+    </div>
+    <div id="game"></div>
+    <div id="problem" hidden></div>
+    <p id="tip" hidden></p>
+  </div>
+</main>
+<script src="../common.js"></script>
+<script>
+const CORES = {
+  gb: 'gb', gbc: 'gb', gba: 'gba', nes: 'nes', sfc: 'snes', smc: 'snes',
+  md: 'segaMD', gen: 'segaMD', smd: 'segaMD', sms: 'segaMS', gg: 'segaGG',
+  n64: 'n64', z64: 'n64', v64: 'n64', nds: 'nds',
+};
+const NAMES = { gb: 'Game Boy', gba: 'Game Boy Advance', nes: 'NES', snes: 'SNES', segaMD: 'Genesis',
+  segaMS: 'Master System', segaGG: 'Game Gear', n64: 'Nintendo 64', nds: 'Nintendo DS' };
+const $ = id => document.getElementById(id);
+const ext = n => (n.split('.').pop() || '').toLowerCase();
+const pretty = n => n.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ');
+const size = b => b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
+
+// The emulator (EmulatorJS 4.2.3, GPL-3.0) comes from its makers' server the first time, and the
+// app's offline cache (../sw.js) keeps a copy so it works with no signal after that.
+const EJS = 'https://cdn.emulatorjs.org/4.2.3/data/';
+const EMU_FILES = ['loader.js', 'emulator.min.js', 'emulator.min.css',
+  'cores/reports/mgba.json', 'cores/mgba-wasm.data', 'cores/mgba-legacy-wasm.data',
+  'cores/reports/melonds.json', 'cores/melonds-wasm.data', 'cores/melonds-legacy-wasm.data'].map(f => EJS + f);
+const EMU_CACHE = 'otw-emulator-4.2.3';
+async function emuMissing() {   // the files not yet saved on this phone
+  try {
+    const c = await caches.open(EMU_CACHE), out = [];
+    for (const u of EMU_FILES) if (!(await c.match(u, { ignoreSearch: true }))) out.push(u);
+    return out;
+  } catch (e) { return EMU_FILES; }
+}
+async function emuFetch() {   // save every emulator file now, so it's ready before the first trip
+  const c = await caches.open(EMU_CACHE);
+  let bad = 0;
+  for (const u of await emuMissing()) {
+    try { const r = await fetch(u, { mode: 'cors' }); if (r.ok) await c.put(u, r); else bad++; }
+    catch (e) { bad++; }
+  }
+  return bad;
+}
+async function emuStatus() {
+  const left = await emuMissing();
+  $('emuget').hidden = !left.length;
+  $('emustate').textContent = !left.length ? 'Saved for offline ✓ Games play with no signal.'
+    : navigator.onLine ? 'Not saved for offline yet. Tap the button once while you have internet (about 10 MB).'
+    : 'Not saved for offline yet. Connect to the internet once, then tap the button.';
+  return left.length;
+}
+
+// Zipped games: guess the system from the name inside if we can't from the file name.
+function coreFor(name) {
+  const e = ext(name);
+  if (CORES[e]) return CORES[e];
+  const inner = name.match(/\.(gbc?|gba|nes|sfc|smc|md|gen|smd|sms|gg|n64|z64|v64|nds)\.zip$/i);
+  return inner ? CORES[inner[1].toLowerCase()] : null;
+}
+
+// ---- safe mode: lighter emulator cores (no WebGL2). iPhones and iPads reload the page when a tab
+// uses too much memory, which looks like the game "closing", so they start in safe mode.
+const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const pref = k => { try { return localStorage.getItem('box-games:' + k); } catch (e) { return null; } };
+const setPref = (k, v) => { try { v == null ? localStorage.removeItem('box-games:' + k) : localStorage.setItem('box-games:' + k, v); } catch (e) {} };
+const safeMode = () => { const v = pref('retro-safe'); return v == null ? IOS : v === '1'; };
+const LAUNCH = 'retro-launch';   // set while a game is open; still there after a reload = the page crashed
+const STEP = 'retro-step';       // the last thing the page was doing, so a crash can say when it happened
+let lastStep = '';
+const crumb = step => { lastStep = step; setPref(STEP, JSON.stringify({ step, t: Date.now() })); };
+// While a game runs, note the time every few seconds so a crash report says when it happened.
+setInterval(() => { if (lastStep === 'playing') crumb('playing'); }, 3000);
+const autosave = () => pref('retro-autosave') !== '0';
+
+// ---- saves: each player's game saves live on this phone, inside the app (guests too).
+const me = Box.players.current();
+function hash(str) {   // FNV-1a, 32-bit
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return h >>> 0;
+}
+const slug = n => pretty(n).replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'game';
+const saveKey = (name, core) => 'retro-' + slug(name) + '-' + hash(core + ':' + name).toString(16);
+const b64 = {
+  enc(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); },
+  dec(str) { const s = atob(str), u8 = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i); return u8; },
+};
+const SAVES = '/data/saves';
+function walk(FS, dir, out) {
+  let names = [];
+  try { names = FS.readdir(dir); } catch (e) { return out; }
+  for (const n of names) {
+    if (n === '.' || n === '..') continue;
+    const p = dir + '/' + n;
+    try {
+      if (FS.isDir(FS.stat(p).mode)) walk(FS, p, out); else out.push(p);
+    } catch (e) {}
+  }
+  return out;
+}
+function bundle(FS) {          // every save file the game wrote, as {path: base64}
+  const files = {};
+  for (const p of walk(FS, SAVES, [])) {
+    try { const d = FS.readFile(p); if (d.length) files[p.slice(SAVES.length + 1)] = b64.enc(d); } catch (e) {}
+  }
+  return files;
+}
+// Game Boy / Color games run on mGBA (the same emulator as Game Boy Advance). The other Game Boy
+// emulator (Gambatte) closed by itself on iPhones. Saves made under Gambatte are moved over.
+const ENGINE = { gb: 'mgba' };
+const SAVE_DIR = { mgba: 'mGBA', gambatte: 'Gambatte' };
+function moveSaves(files, engine) {
+  const want = SAVE_DIR[engine];
+  if (!want) return files;
+  const out = {};
+  for (const [rel, data] of Object.entries(files || {})) {
+    const parts = rel.split('/');
+    if (parts.length > 1 && Object.values(SAVE_DIR).includes(parts[0])) parts[0] = want;
+    out[parts.join('/')] = data;
+  }
+  return out;
+}
+function restore(FS, files) {  // clear what the last player left behind, then put this player's saves in
+  // The first time (saves made before players existed), keep what's there so it carries over.
+  let managed = true;
+  try { managed = !!localStorage.getItem('box-games:retro-managed'); localStorage.setItem('box-games:retro-managed', '1'); } catch (e) {}
+  if (!managed && !Object.keys(files || {}).length) files = bundle(FS);
+  // Keep saves in memory only: the app's own storage holds the real copy,
+  // so the emulator's own browser database isn't needed. Fewer moving parts for iPhones.
+  try { FS.unmount(SAVES); FS.mount(FS.filesystems.MEMFS, {}, SAVES); }
+  catch (e) { for (const p of walk(FS, SAVES, [])) { try { FS.unlink(p); } catch (e2) {} } }
+  if (session) session.last = JSON.stringify(files || {});
+  for (const [rel, data] of Object.entries(files || {})) {
+    const parts = (SAVES + '/' + rel).split('/');
+    let dir = '';
+    for (const part of parts.slice(1, -1)) { dir += '/' + part; try { FS.mkdir(dir); } catch (e) {} }
+    try { FS.writeFile(SAVES + '/' + rel, b64.dec(data)); } catch (e) {}
+  }
+}
+const store = {   // where one game's saves are kept
+  async load(key) {
+    const buf = await Box.players.getFile(key + '.sav.json');
+    return buf ? (JSON.parse(new TextDecoder().decode(buf)).files || {}) : {};
+  },
+  async save(key, files) {
+    await Box.players.putFile(key + '.sav.json', JSON.stringify({ v: 1, files }));
+  },
+};
+
+let session = null;   // { key, last, timer }
+function status(msg, cls) { $('savestatus').textContent = msg || ''; $('savestatus').className = 'status ' + (cls || ''); }
+
+async function flush(keepalive, alreadyWritten) {
+  const emu = window.EJS_emulator;
+  if (!session || !emu || !emu.started || !emu.gameManager) return;
+  if (!alreadyWritten) { crumb('saving the game'); try { emu.gameManager.functions.saveSaveFiles(); } catch (e) {} }
+  crumb('reading the save');
+  const files = bundle(emu.gameManager.FS);
+  const text = JSON.stringify(files);
+  if (text === session.last || text === '{}') return crumb('playing');
+  try {
+    crumb('storing the save');
+    await store.save(session.key, files, keepalive);
+    crumb('playing');
+    session.last = text;
+    status('Saved ✓', 'ok'); setTimeout(() => { if ($('savestatus').textContent === 'Saved ✓') status(''); }, 4000);
+  } catch (e) {
+    status('Not saved', 'bad');
+    tip("Couldn't save. The phone may be out of storage space; free some up, then tap ← List to save again.");
+  }
+}
+
+async function play(url, name, core) {
+  if (!core) {   // e.g. a ".rom" or ".bin" file: ask which system it's for
+    $('ask').hidden = false;
+    $('askname').textContent = name;
+    $('ask').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    $('askgo').onclick = () => play(url, name, $('asksys').value);
+    return;
+  }
+  const key = saveKey(name, core);
+  let files = {};
+  try { files = await store.load(key); }
+  catch (e) { if (!confirm('Could not load ' + (me ? me.name + "'s" : 'the') + ' saved game. Play anyway? (Saving may overwrite it.)')) return; }
+  session = { key, last: JSON.stringify(files) };
+
+  $('pick').hidden = true; $('stage').hidden = false;
+  document.body.classList.add('playing');
+  $('title').textContent = pretty(name);
+  $('sys').textContent = NAMES[core] || core;
+  aspect = ASPECT[core] || 4 / 3;
+  const engine = ENGINE[core] || core;
+  files = moveSaves(files, engine);
+  document.body.classList.add('sys-' + core);
+  fit();
+  if (matchMedia('(pointer: coarse)').matches && innerHeight > innerWidth && !pref('retro-tip-sideways')) {
+    setPref('retro-tip-sideways', '1');
+    tip('Tip: turn your phone sideways for a bigger picture, with the controls beside the game.');
+  }
+  Object.assign(window, {
+    EJS_player: '#game', EJS_core: engine, EJS_gameUrl: url, EJS_gameName: pretty(name),
+    EJS_gameID: hash(core + ':' + name) % 1000000000,
+    EJS_pathtodata: EJS, EJS_startOnLoaded: true, EJS_disableAutoLang: false,
+    EJS_defaultOptions: { 'save-save-interval': autosave() ? '30' : '0', mgba_sgb_borders: 'OFF' },
+    EJS_disableDatabases: true,          // the app keeps the emulator (offline cache) and saves (its own storage) itself
+    EJS_forceLegacyCores: safeMode(),
+    EJS_color: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#6a4fb3',
+  });
+  setPref(LAUNCH, JSON.stringify({ name, safe: safeMode(), t: Date.now() }));
+  crumb('loading the game');
+  const s = document.createElement('script');
+  s.src = EJS + 'loader.js';
+  s.onerror = () => problem("The emulator isn't saved on this phone yet.",
+    'Connect to the internet, tap ← List, then tap <b>Save the emulator for offline</b>. After that it works with no signal.');
+  document.body.appendChild(s);
+  // If nothing shows up, say so on screen instead of leaving a black box.
+  setTimeout(() => {
+    const emu = window.EJS_emulator;
+    if (emu && (emu.started || emu.failedToStart)) return;
+    const shown = ($('game').innerText || '').trim();
+    problem("The game hasn't started after 45 seconds.",
+      (shown ? 'The emulator says: <b>' + esc(shown.slice(0, 200)) + '</b><br>' : '') +
+      'Try ← List and Play again. If it keeps happening, send a screenshot of this screen.');
+  }, 45000);
+  const wait = setInterval(() => {
+    const emu = window.EJS_emulator;
+    if (!emu) return;
+    clearInterval(wait);
+    emu.on('saveDatabaseLoaded', FS => restore(FS, files));   // before the game boots
+    emu.on('start', () => {
+      crumb('playing');
+      const gm = emu.gameManager, orig = gm.saveSaveFiles.bind(gm);
+      gm.saveSaveFiles = () => { crumb('writing the save file'); const r = orig(); crumb('playing'); return r; };
+      if (!autosave()) {   // a setting remembered from an earlier game could still have the timer on
+        clearInterval(emu.saveSaveInterval); emu.saveSaveInterval = null;
+      }
+    });
+    emu.on('saveSaveFiles', () => { clearTimeout(session.timer); session.timer = setTimeout(() => flush(false, true), 500); });
+    {   // quick-save states are kept with this player's saves
+      emu.on('saveState', async d => {
+        try { await Box.players.putFile(key + '.state', d.state); emu.displayMessage('STATE SAVED' + (me ? ' FOR ' + me.name.toUpperCase() : '')); }
+        catch (e) { emu.displayMessage('COULD NOT SAVE STATE'); }
+      });
+      emu.on('loadState', async () => {
+        try {
+          const buf = await Box.players.getFile(key + '.state');
+          if (!buf) return emu.displayMessage('NO SAVED STATE YET');
+          emu.gameManager.loadState(new Uint8Array(buf));
+          emu.displayMessage('STATE LOADED');
+        } catch (e) { emu.displayMessage('COULD NOT LOAD STATE'); }
+      });
+    }
+  }, 30);
+}
+
+// ---- problems: shown on screen with the details, so a blank black box never happens
+const errors = [];
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+addEventListener('error', e => { errors.push((e.message || 'Could not load ' + (e.target && (e.target.src || e.target.href) || 'a file')) + (e.filename ? ' (' + e.filename.split('/').pop() + ':' + e.lineno + ')' : '')); }, true);
+addEventListener('unhandledrejection', e => errors.push(String(e.reason && e.reason.message || e.reason)));
+for (const k of ['error', 'warn']) {
+  const orig = console[k].bind(console);
+  console[k] = (...a) => { const t = a.map(x => x && x.message || String(x)).join(' '); if (/fail|error|missing|not found/i.test(t) && !/minified|Wake Lock|cdn\.emulatorjs/i.test(t)) errors.push(t.slice(0, 300)); orig(...a); };
+}
+function problem(title, body) {
+  if (!$('problem').hidden) return;
+  $('game').hidden = true; $('problem').hidden = false;
+  $('problem').innerHTML = '<h2>' + esc(title) + '</h2><p>' + body + '</p>' +
+    (errors.length ? '<p>Details:</p><pre>' + esc([...new Set(errors)].slice(-8).join('\n')) + '</pre>' : '');
+}
+
+// ---- screen layout
+const ASPECT = { gb: 10 / 9, segaGG: 10 / 9, gba: 3 / 2, nes: 4 / 3, snes: 4 / 3, segaMD: 4 / 3, segaMS: 4 / 3, n64: 4 / 3, nds: 2 / 3 };
+const CONTROLS = 300;   // room the touch controls need under the picture when upright
+const SIDES = 290;      // room for the d-pad (left) and A/B (right) when sideways
+let aspect = 4 / 3, tipTimer;
+function fit() {
+  const g = $('game'), W = g.clientWidth, H = g.clientHeight;
+  if (!W || !H) return;
+  // Sideways: picture in the middle, as big as fits between the controls. Upright: picture on top, controls below.
+  const h = Math.max(140, Math.round(W > H ? Math.min(H, (W - SIDES) / aspect) : Math.min(W / aspect, H - CONTROLS)));
+  g.style.setProperty('--gh', h + 'px');
+  g.style.setProperty('--gt', (W > H ? Math.max(0, Math.round((H - h) / 2)) : 0) + 'px');
+}
+addEventListener('resize', () => { fit(); setTimeout(fit, 300); });
+addEventListener('orientationchange', () => setTimeout(fit, 300));
+function tip(msg) {
+  $('tip').textContent = msg; $('tip').hidden = false;
+  clearTimeout(tipTimer); tipTimer = setTimeout(() => { $('tip').hidden = true; }, 7000);
+}
+$('tip').onclick = () => { $('tip').hidden = true; };
+$('rotate').onclick = async () => {
+  try {   // Android: full screen, then lock sideways
+    if (!document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    await screen.orientation.lock('landscape');
+  } catch (e) {   // iPhone and iPad don't let pages turn the screen
+    tip(IOS ? "Turn your iPhone sideways. If the picture doesn't turn, swipe down from the top-right corner and turn off Orientation Lock."
+            : "Turn your phone sideways. If the picture doesn't turn, switch off rotation lock in your quick settings.");
+  }
+};
+
+$('quit').onclick = async () => {
+  $('quit').disabled = true; status('Saving…');
+  await flush();
+  setPref(LAUNCH, null);
+  try { if (document.fullscreenElement) await document.exitFullscreen(); } catch (e) {}
+  location.reload();
+};
+addEventListener('pagehide', () => { setPref(LAUNCH, null); flush(true); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(true); });
+$('file').onchange = async e => {
+  const fs = [...e.target.files]; e.target.value = '';
+  if (!fs.length) return;
+  let done = 0;
+  for (const f of fs) {
+    $('addstatus').className = 'status'; $('addstatus').textContent = 'Adding ' + (done + 1) + ' of ' + fs.length + '…';
+    try { await Box.roms.add(f); done++; }
+    catch (err) { $('addstatus').className = 'status bad'; $('addstatus').textContent = 'Could not add ' + f.name + ': the phone may be out of space.'; await listGames(); return; }
+  }
+  $('addstatus').textContent = 'Added ' + done + ' ✓';
+  await listGames();
+};
+let editing = false;
+$('romedit').onclick = () => { editing = !editing; listGames(); };
+async function playStored(name, core) {
+  const r = await Box.roms.get(name);
+  if (!r) return listGames();
+  play(URL.createObjectURL(r.data), name, core);
+}
+async function listGames() {
+  const ul = $('roms');
+  let saved = new Set();
+  try { saved = new Set((await Box.players.files()).map(f => f.name)); } catch (e) {}
+  let games = [];
+  try { games = (await Box.roms.list()).sort((a, b) => a.name.localeCompare(b.name)); }
+  catch (e) { ul.innerHTML = '<li><span class="note">Could not read this phone\'s storage.</span></li>'; return; }
+  $('romedit').hidden = !games.length;
+  $('romedit').textContent = editing ? 'Done' : 'Edit';
+  if (!games.length) { editing = false; ul.innerHTML = '<li><span class="note">No games yet. Tap Add games.</span></li>'; return; }
+  ul.innerHTML = '';
+  const who = me ? me.name.replace(/[<&>]/g, '') : 'Guest';
+  for (const g of games) {
+    const li = document.createElement('li');
+    const core = coreFor(g.name);
+    const has = core && saved.has(saveKey(g.name, core) + '.sav.json');
+    li.innerHTML = `<div><b></b><small>${NAMES[core] || 'Pick the system when you play'} · ${size(g.size || 0)}${has ? ' · <span class="saved">' + who + ' has a save</span>' : ''}</small></div>`;
+    li.querySelector('b').textContent = pretty(g.name);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    if (editing) {
+      btn.className = 'btn alt small'; btn.textContent = 'Remove';
+      btn.onclick = async () => {
+        if (!btn.dataset.armed) { btn.dataset.armed = '1'; btn.textContent = 'Tap again'; return; }
+        await Box.roms.remove(g.name); listGames();
+      };
+    } else {
+      btn.className = 'btn small'; btn.textContent = 'Play';
+      btn.onclick = () => playStored(g.name, core);
+    }
+    li.appendChild(btn);
+    ul.appendChild(li);
+  }
+}
+$('emuget').onclick = async () => {
+  $('emuget').disabled = true; $('emustate').textContent = 'Saving the emulator…';
+  const bad = await emuFetch();
+  $('emuget').disabled = false;
+  if (await emuStatus()) $('emustate').textContent = bad + " file(s) didn't download. Check the internet connection and tap the button again.";
+};
+addEventListener('online', emuStatus);
+
+(async function init() {
+  $('safe').checked = safeMode();
+  $('autosave').checked = autosave();
+  $('autosave').onchange = () => setPref('retro-autosave', $('autosave').checked ? '1' : '0');
+  $('safe').onchange = () => setPref('retro-safe', $('safe').checked ? '1' : '0');
+  let last = null, step = null;
+  try { last = JSON.parse(pref(LAUNCH) || 'null'); step = JSON.parse(pref(STEP) || 'null'); } catch (e) {}
+  setPref(LAUNCH, null);
+  const when = step && last ? step.t : last && last.t;
+  if (last && Date.now() - when < 10 * 60 * 1000) {
+    $('crashed').hidden = false;
+    const secs = step ? Math.max(0, Math.round((step.t - last.t) / 1000)) : 0;
+    const what = step ? ` It had been open about ${secs < 90 ? secs + ' seconds' : Math.round(secs / 60) + ' minutes'}, and the last thing it was doing was: ${step.step}.` : '';
+    if (step && /save/.test(step.step) && autosave()) {
+      setPref('retro-autosave', '0'); $('autosave').checked = false;
+      $('crashmsg').textContent = pretty(last.name) + ' closed by itself.' + what + ' Saving every 30 seconds is now off; the game will save when you tap ← List. Tap Play to try again.';
+    } else if (!last.safe) {
+      setPref('retro-safe', '1'); $('safe').checked = true;
+      $('crashmsg').textContent = pretty(last.name) + ' closed by itself, most likely because the phone ran short of memory.' + what + ' Safe mode is on now. Tap Play to try again.';
+    } else {
+      $('crashmsg').textContent = pretty(last.name) + ' closed by itself, even in safe mode.' + what + (autosave() ? ' Try turning off "Save automatically every 30 seconds" below.' : '') + ' Close your other browser tabs, or restart the phone, and try again.';
+    }
+  }
+  $('savenote').textContent = (me ? 'Saves belong to ' + me.name + ' and stay on this phone. To play as someone else, tap the name at the top.'
+                                  : 'Playing as a guest. Pick a player on the Games page to keep separate saves for each person.') +
+    ' Games save when you tap ← List (and every 30 seconds unless you turn that off below). Save State / Load State in the emulator menu keep one quick-save per game. Use Backup on the Games page to copy saves to another phone.';
+  emuStatus();
+  listGames();
+})();
+</script>
+</body>
+</html>

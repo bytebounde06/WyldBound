@@ -40,11 +40,40 @@
   label.check { display: flex; gap: 8px; align-items: flex-start; font-size: 14.5px; }
 </style>
 </head>
-<body>
+<body data-no-chip>
 <main>
   <div class="top"><span class="note">Works with no internet</span><span class="note" id="ready"></span></div>
   <h1>ByteBound: Off the Web</h1>
   <p class="note" id="install" hidden>To keep these on your phone: tap <b>Share</b> → <b>Add to Home Screen</b>. After that, open them from the Home Screen icon, even with no signal.</p>
+
+  <section id="who" hidden>
+    <div class="panel">
+      <div class="row"><h2 class="grow">Who's playing?</h2><button class="btn alt small" id="editbtn" type="button">Edit players</button></div>
+      <div class="people" id="people"></div>
+      <p class="status bad" id="whoerr" hidden></p>
+      <p class="note">Each player gets their own saved games and best scores, kept on this phone. Use <b>Backup</b> at the bottom to copy them to another phone.</p>
+    </div>
+
+    <div class="panel" id="form" hidden>
+      <h2 id="formtitle">New player</h2>
+      <input type="text" id="pname" maxlength="24" placeholder="Name" autocomplete="off" aria-label="Name">
+      <div class="swatches" id="swatches" role="group" aria-label="Color"></div>
+      <label class="check" id="importrow" hidden><input type="checkbox" id="import"> <span>Bring along the games and scores already saved on this phone</span></label>
+      <p class="status bad" id="formerr" hidden></p>
+      <div class="row">
+        <button class="btn" id="psave" type="button">Save</button>
+        <button class="btn alt" id="pcancel" type="button">Cancel</button>
+        <span class="grow"></span>
+        <button class="btn alt small" id="pdelete" type="button" hidden>Remove player</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="catalog" hidden>
+  <div class="panel playing" style="padding:10px 14px">
+    <span class="dot" id="mydot"></span><span class="grow">Playing as <b id="myname"></b></span>
+    <button class="btn alt small" id="switch" type="button">Switch player</button>
+  </div>
 
   <h2>Adventure</h2>
   <div class="grid" style="--tint: #6a4fb3">
@@ -81,9 +110,165 @@
     <a class="game" href="snake.html"><b>Snake</b><span>Eat, grow, don't crash</span></a>
   </div>
 
+  <h2>Retro</h2>
+  <div class="grid" style="--tint: #1f9a9a">
+    <a class="game" href="retro/"><b>Retro games</b><span>Your own Game Boy, GBA and DS games, with saves</span></a>
+  </div>
+
+  </div>
+
+  <div class="panel" id="backup">
+    <h2>Backup</h2>
+    <p class="note">Saves live inside this Home Screen app. Make a backup now and then, and to move players to another phone: tap <b>Make a backup</b>, save it to Files (or AirDrop it), then on the other phone tap <b>Restore</b> and pick that file. Game files aren't in the backup; add those on each phone.</p>
+    <div class="row">
+      <button class="btn" id="bk-make" type="button">Make a backup</button>
+      <label class="btn alt" for="bk-file">Restore</label>
+      <input type="file" id="bk-file" accept=".json,application/json" hidden>
+    </div>
+    <p class="status" id="bk-status"></p>
+  </div>
 </main>
 <script src="common.js"></script>
 <script>
+const P = Box.players;
+const $ = id => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+let list = [], editing = false, form = null, color = 'blue';
+
+function err(id, msg) { $(id).textContent = msg || ''; $(id).hidden = !msg; }
+
+function showCatalog() {
+  const me = P.current();
+  $('who').hidden = true; $('catalog').hidden = false;
+  $('myname').textContent = me ? me.name : 'Guest';
+  $('mydot').style.background = me ? P.color(me.color) : 'var(--muted)';
+  if (location.search) history.replaceState(null, '', location.pathname);
+}
+
+function done(p) {
+  P.choose(p);
+  const back = q.get('back');
+  if (back && /^(retro\/)?[\w.-]*$/.test(back) && back !== '' && back !== 'index.html') return location.replace(back);
+  // Pages already open on this phone keep their old player until they reload.
+  location.replace(location.pathname);
+}
+
+function tile(cls, face, name, bg) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'person ' + cls;
+  b.innerHTML = '<span class="face"></span><b></b>';
+  b.querySelector('.face').textContent = face;
+  if (bg) b.querySelector('.face').style.background = bg;
+  b.querySelector('b').textContent = name;
+  $('people').appendChild(b);
+  return b;
+}
+
+function paint() {
+  $('people').innerHTML = '';
+  $('people').classList.toggle('editing', editing);
+  $('editbtn').textContent = editing ? 'Done' : 'Edit players';
+  $('editbtn').hidden = !list.length;
+  const me = P.current();
+  for (const p of list) {
+    const t = tile(me && me.id === p.id ? 'last' : '', [...p.name][0].toUpperCase(), p.name, P.color(p.color));
+    t.onclick = () => editing ? openForm(p) : done(p);
+  }
+  tile('add', '+', 'Add player').onclick = () => openForm(null);
+  if (!editing) tile(me ? '' : (P.chosenThisVisit() ? 'last' : ''), '?', 'Guest', 'var(--muted)').onclick = () => done(null);
+}
+
+function swatches() {
+  $('swatches').innerHTML = '';
+  for (const [name, hex] of Object.entries(P.COLORS)) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.style.background = hex; b.setAttribute('aria-label', name);
+    b.setAttribute('aria-pressed', name === color);
+    b.onclick = () => { color = name; swatches(); };
+    $('swatches').appendChild(b);
+  }
+}
+
+function openForm(p) {
+  form = p; err('formerr');
+  $('form').hidden = false;
+  $('formtitle').textContent = p ? 'Edit ' + p.name : 'New player';
+  $('pname').value = p ? p.name : '';
+  const used = new Set(list.map(x => x.color));
+  color = p ? p.color : (Object.keys(P.COLORS).find(c => !used.has(c)) || 'blue');
+  swatches();
+  $('pdelete').hidden = !p; $('pdelete').textContent = 'Remove player'; $('pdelete').dataset.armed = '';
+  const guest = Object.keys(P.guestData()).length;
+  $('importrow').hidden = !!p || !guest; $('import').checked = !p && !!guest && !list.length;
+  $('form').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  setTimeout(() => $('pname').focus(), 50);
+}
+
+async function load() {
+  try { list = await P.list(); err('whoerr'); }
+  catch (e) { list = []; err('whoerr', 'Could not read the player list. You can still play as a guest.'); }
+  paint();
+}
+
+$('editbtn').onclick = () => { editing = !editing; $('form').hidden = true; paint(); };
+$('pcancel').onclick = () => { $('form').hidden = true; };
+$('pname').onkeydown = e => { if (e.key === 'Enter') $('psave').click(); };
+$('psave').onclick = async () => {
+  const name = $('pname').value.trim();
+  if (!name) return err('formerr', 'Type a name.');
+  $('psave').disabled = true;
+  try {
+    if (form) {
+      const p = await P.update(form.id, name, color);
+      const me = P.current();
+      if (me && me.id === p.id) P.choose(p);
+      $('form').hidden = true; await load();
+    } else {
+      const p = await P.create(name, color);
+      if ($('import').checked && !$('importrow').hidden) await P.importData(p.id, P.guestData());
+      $('form').hidden = true;
+      done(p);
+    }
+  } catch (e) { err('formerr', e.message); }
+  $('psave').disabled = false;
+};
+$('pdelete').onclick = async () => {
+  const b = $('pdelete');
+  if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Tap again to remove ' + form.name + ' and their saves'; return; }
+  try { await P.remove(form.id); $('form').hidden = true; await load(); }
+  catch (e) { err('formerr', e.message); }
+};
+$('switch').onclick = () => { $('catalog').hidden = true; $('who').hidden = false; load(); };
+
+if (q.has('who') || !P.chosenThisVisit()) { $('who').hidden = false; load(); }
+else showCatalog();
+
+// ---- backup / restore
+$('bk-make').onclick = async () => {
+  const s = $('bk-status'); s.className = 'status'; s.textContent = 'Making the backup…';
+  try {
+    const obj = await Box.backup.make();
+    const name = 'off-the-web-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+    const file = new File([JSON.stringify(obj)], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: name }); s.textContent = 'Backup ready ✓'; return; }
+      catch (e) { if (e.name === 'AbortError') { s.textContent = ''; return; } }
+    }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    s.textContent = 'Backup saved ✓ (' + name + ')';
+  } catch (e) { s.className = 'status bad'; s.textContent = 'Could not make the backup: ' + e.message; }
+};
+$('bk-file').onchange = async e => {
+  const f = e.target.files[0], s = $('bk-status'); e.target.value = '';
+  if (!f) return;
+  s.className = 'status'; s.textContent = 'Restoring…';
+  try {
+    const r = await Box.backup.restore(JSON.parse(await f.text()));
+    s.textContent = 'Restored ✓ ' + r.added + ' new player' + (r.added === 1 ? '' : 's') + ', ' + r.files + ' save file' + (r.files === 1 ? '' : 's') + '.';
+    load();
+  } catch (err2) { s.className = 'status bad'; s.textContent = err2.message || 'That file could not be read.'; }
+};
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   document.getElementById('install').hidden = !!standalone;
   if ('serviceWorker' in navigator) navigator.serviceWorker.ready.then(() => { document.getElementById('ready').textContent = 'Saved for offline ✓'; });
